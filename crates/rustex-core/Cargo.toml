@@ -1,0 +1,20 @@
+[package]
+name = "rustex-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Rustex 核心库"
+
+[dependencies]
+# JSON Schema 事实标准：schemars 负责从 Rust 类型生成 schema，jsonschema 负责离线校验。
+# jsonschema 关闭默认特性以移除 HTTP/文件引用解析、TLS 与 reqwest 依赖，保证校验全程离线。
+jsonschema = { version = "0.65.0", default-features = false }
+schemars = "1.2.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "1.2"
+
+[lints]
+workspace = true

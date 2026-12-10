@@ -1,0 +1,8 @@
+port = 7100
+tags = ["toml"]
+
+[server]
+port = 8100
+
+[features]
+beta = true

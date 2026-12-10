@@ -1,0 +1,13 @@
+{
+  "name": "rustex",
+  "port": 7000,
+  "tags": ["core", "config"],
+  "server": {
+    "host": "localhost",
+    "port": 8000
+  },
+  "description": "基础配置 🚀",
+  "features": {
+    "beta": false
+  }
+}

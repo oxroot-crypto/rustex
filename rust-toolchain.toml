@@ -1,0 +1,5 @@
+[toolchain]
+# Windows 使用 GNU/ MinGW-w64 工具链（链接器随 rustup 工具链自包含）。
+channel = "1.95.0-x86_64-pc-windows-gnu"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

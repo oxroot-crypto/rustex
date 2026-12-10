@@ -1,0 +1,3 @@
+name = "rustex"
+port = 7000
+tags = ["core"]

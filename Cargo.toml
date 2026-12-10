@@ -1,0 +1,28 @@
+# Rustex 工作区根清单：只做成员与共享配置声明，不承载业务代码。
+[workspace]
+resolver = "3"
+members = ["crates/rustex-core", "crates/rustex-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# MSRV 与 rust-toolchain.toml 一致，目前仅在 1.95.0 上验证。
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+rustex-core = { path = "crates/rustex-core" }
+
+# 共享 lint：把编码规范中的关键约束固化为编译期检查。
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
