@@ -88,3 +88,26 @@ pub(super) fn insert_path(
     map.insert(leaf.clone(), value);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    // 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::display_path;
+
+    #[test]
+    fn display_path_joins_segments_without_leading_or_trailing_separator() {
+        let empty: [String; 0] = [];
+        assert_eq!(display_path(&empty), "");
+        assert_eq!(display_path(&["server".to_owned()]), "server");
+        assert_eq!(
+            display_path(&["server".to_owned(), "port".to_owned()]),
+            "server.port"
+        );
+        assert_eq!(
+            display_path(&["a".to_owned(), "b".to_owned(), "c".to_owned()]),
+            "a.b.c"
+        );
+    }
+}

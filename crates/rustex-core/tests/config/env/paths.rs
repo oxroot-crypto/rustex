@@ -130,6 +130,29 @@ fn composition_schemas_are_rejected() {
 }
 
 #[test]
+fn nullable_composition_without_a_non_null_branch_is_rejected() {
+    let schema = properties_schema(json!({
+        "server": {
+            "anyOf": [
+                { "type": "null" },
+                { "type": ["null"] }
+            ]
+        }
+    }));
+
+    let error = ConfigLoader::new(schema)
+        .env("APP_", [("APP_SERVER__PORT", "1")])
+        .load_value()
+        .unwrap_err();
+
+    assert_env_mapping_code(
+        error,
+        "APP_SERVER__PORT",
+        "CONFIG_ENV_COMPOSITION_NO_BRANCH",
+    );
+}
+
+#[test]
 fn env_variables_without_prefix_are_ignored() {
     let schema = ConfigSchema::from_json_schema(json!({})).unwrap();
 

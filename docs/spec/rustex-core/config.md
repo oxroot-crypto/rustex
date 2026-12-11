@@ -28,7 +28,7 @@
 
 | 编号 | 类型 | 形式化描述 | 错误语义 / 边界 |
 | :--- | :--- | :--- | :--- |
-| `FC-PRE-001` | 前置约束 | 传给 `ConfigSchema` 的文档必须是 `jsonschema`（Draft 2020-12 及受支持草稿）可编译的有效 JSON Schema，且编译必须在离线模式下成功 | 编译失败返回 `ConfigError::InvalidSchema { detail }`；远程 `$ref` 不得触发网络访问 |
+| `FC-PRE-001` | 前置约束 | 传给 `ConfigSchema` 的文档必须是 `jsonschema`（Draft 2020-12 及受支持草稿）可编译的有效 JSON Schema，且编译必须在离线模式下成功 | 编译失败返回 `ConfigError::InvalidSchema { detail, source }`；远程 `$ref` 不得触发网络访问 |
 | `FC-PRE-002` | 前置约束 | 文件源扩展名必须为 `.json` 或 `.toml`（ASCII 大小写不敏感）；文件必须可读 | 未知扩展名返回 `ConfigError::UnsupportedFormat`；读取失败返回 `ConfigError::ReadFile { path, source }` |
 | `FC-PRE-003` | 前置约束 | 文件内容必须可解析为 JSON 兼容值；TOML 日期时间转换为字符串（offset date-time 为 RFC 3339，local date-time/date/time 保留 TOML 原生文本），TOML `NaN`/`±inf` 无法表示为 JSON 数字，必须拒绝 | 解析/转换失败返回 `ConfigError::ParseFile { path, format, source }`，保留根因 |
 | `FC-PRE-004` | 前置约束 | 环境变量前缀不得为空；仅处理名称以该前缀开头（逐字节区分大小写）的变量；去掉前缀后的键不得为空，以 `__` 分割后的每个路径段不得为空；`env_from_process` 对名称或值不是有效 Unicode 的变量按约定跳过（该边界行为在 API 文档中显式声明） | 违反返回 `ConfigError::EmptyEnvPrefix` 或 `ConfigError::EnvMapping { variable, code }`；`code` 为 `EnvErrorCode` |
@@ -46,7 +46,7 @@
 | `FC-INV-002` | 系统不变量 | 任何失败路径均不返回部分类型化配置 | `load` 仅在全部校验与反序列化成功后返回 `Ok` |
 | `FC-INV-003` | 系统不变量 | 相同输入与相同层顺序必然得到相同的合并结果或相同错误；环境变量输入顺序不影响冲突判定 | 冲突在插入前统一检测；确定性测试 |
 | `FC-INV-004` | 系统不变量 | schema 编译/校验全程离线，不访问网络；不使用 `unsafe`、不读写全局可变状态 | 远程 `$ref` 测试必须失败；`unsafe_code = deny` |
-| `FC-ERR-001` | 异常与边界 | 无效 schema 的错误信息必须包含底层原因摘要；为避免公共 API 暴露依赖类型，根因以 `detail` 文本保留，不要求 typed `source()` | `ConfigError::InvalidSchema.detail` 非空 |
+| `FC-ERR-001` | 异常与边界 | 无效 schema 的错误信息必须包含底层原因摘要；根因同时通过 `detail` 文本与 typed `source()` 保留，公共 API 不暴露具体依赖类型 | `ConfigError::InvalidSchema.detail` 非空，`source()` 返回底层编译错误 |
 | `FC-ERR-002` | 异常与边界 | 文件错误必须包含路径；解析错误还必须包含格式与根因。`ReadFile` / `ParseFile` 的 `Display` 必须包含底层根因摘要，根因同时通过 `source()` 暴露 | `ReadFile` / `ParseFile` / `UnsupportedFormat` |
 | `FC-ERR-003` | 异常与边界 | 每个校验违规必须携带实例路径与 schema 路径；根路径以空字符串存储、展示为 `<root>` | `ConfigViolation` 访问器与 `Display` |
 | `FC-ERR-004` | 异常与边界 | 环境变量错误不得包含变量原始值（防泄漏）；必须包含变量名、稳定错误码与原因 | 错误 `Display` / `Debug` 审计测试 |
@@ -63,7 +63,7 @@
 
 | 错误码 | 触发条件 | 错误上下文 |
 | :--- | :--- | :--- |
-| `CONFIG_INVALID_SCHEMA` | JSON Schema 无法编译，或引用离线模式不可解析的资源 | `ConfigError::InvalidSchema.detail` |
+| `CONFIG_INVALID_SCHEMA` | JSON Schema 无法编译，或引用离线模式不可解析的资源 | `ConfigError::InvalidSchema.detail`、`source` |
 | `CONFIG_READ_FILE` | 配置文件读取失败（不存在、权限、非 UTF-8 等） | `path`、`source` |
 | `CONFIG_UNSUPPORTED_FORMAT` | 文件扩展名不是 `.json` / `.toml`（ASCII 大小写不敏感） | `path` |
 | `CONFIG_FILE_TOO_LARGE` | 配置文件超过 8 MiB 上限 | `path`、`max_bytes`、`actual_bytes` |
@@ -127,7 +127,7 @@
 | `FC-PRE-006` | `env_integer_boolean_and_array_are_coerced`、`env_explicit_string_is_not_coerced`、`integer_boundary_neighbors_are_enforced`、`invalid_env_number_is_rejected`、`invalid_env_boolean_is_rejected`、`invalid_env_array_is_rejected`、`nullable_env_value_accepts_json_null`、`nullable_null_accepts_surrounding_whitespace`、`nullable_any_of_null_accepts_surrounding_whitespace` | Passed |
 | `FC-PRE-007` | `deserialize_failure_reports_error` | Passed |
 | `FC-PRE-008` | `env_path_depth_limit_is_enforced`、`env_path_depth_over_limit_is_rejected` | Passed |
-| `FC-PRE-009` | `rejects_file_larger_than_limit`、`merge_depth_limit_is_enforced`、`file_too_large_display_includes_path_and_sizes`、`merge_depth_display_includes_depths` | Passed |
+| `FC-PRE-009` | `rejects_file_larger_than_limit`、`merge_depth_limit_is_enforced`、`merge_depth_exactly_at_limit_is_allowed`、`merge_depth_one_over_limit_is_rejected_with_exact_depth`、`recursive_merge_exactly_at_limit_is_allowed`、`recursive_merge_one_over_limit_is_rejected_with_exact_depth`、`value_depth_counts_arrays_exactly`、`file_too_large_display_includes_path_and_sizes`、`merge_depth_display_includes_depths` | Passed |
 | `FC-POST-001` | `later_sources_override_earlier_scalars`、`objects_are_deep_merged`、`arrays_are_replaced_not_merged`、`null_overlay_replaces_value`、`merge_layers_match_reference_model` | Passed |
 | `FC-POST-002` | `validation_runs_on_merged_value`、`all_validation_violations_are_collected`、`missing_required_property_is_rejected`、`extra_property_is_rejected_when_schema_disallows` | Passed |
 | `FC-POST-003` | `load_equals_deserializing_load_value`、`load_value_is_validated` | Passed |
@@ -150,9 +150,11 @@
 
 ### 4.1 端到端测试追溯（公共 API）
 
-端到端入口为 `crates/rustex-core/tests/config.rs`，配置域子模块位于
-`crates/rustex-core/tests/config/`；后续其它业务模块按同样结构建立
-`tests/<module>.rs` + `tests/<module>/`，避免测试文件按技术类型堆叠在 `tests/` 根目录。
+端到端入口为 `crates/rustex-core/tests/config.rs`，配置域自身的子模块、共享设施与夹具
+全部收敛在 `crates/rustex-core/tests/config/` 下（其中 `env/`、`nested/` 为按主题划分的
+子目录），配置域专用文件不再放置于 `tests/` 根目录。后续其它业务模块按
+`tests/<module>.rs` + `tests/<module>/` 建立入口与域内目录；单文件套件（如
+`tests/clock.rs`）可直接保留在根目录。
 套件仅通过 `rustex_core::config` 公共 API 驱动，使用真实 JSON/TOML 文件与环境变量层，
 覆盖「schema 构造 → 分层读取 → 合并 → 校验 → 强类型反序列化」全路径。
 上表为模块内单元测试主追溯（单元测试集中在 `crates/rustex-core/src/config/tests/`）；下表补充公共 API 端到端覆盖。
@@ -162,16 +164,16 @@
 | `config/basic.rs` | 公共 API 基础端到端：TOML 文件 + 环境变量层 + 类型化加载 |
 | `config/pipeline.rs` | 全链路层叠、层顺序、深度合并、数组替换、`null` 覆盖、校验时机、懒加载文件 |
 | `config/files.rs` | 扩展名识别、JSON/TOML 解析、TOML 日期时间/数组表/NaN/∞、UTF-8 与文件系统错误 |
-| `config/env_mapping.rs` | `properties`/`additionalProperties`/本地 `$ref`、歧义、属性名归一化 |
-| `config/env_paths.rs` | 前缀、路径段、组合 schema、路径深度上限 |
-| `config/env_conflicts.rs` | 父子冲突、重复路径、防泄漏 |
-| `config/env_coercion.rs` | 标量、联合类型、`null`、无 `type` 推断 |
-| `config/env_containers.rs` | 数组/对象容器转换、容器内容校验 |
+| `config/env/mapping.rs` | `properties`/`additionalProperties`/本地 `$ref`、歧义、属性名归一化 |
+| `config/env/paths.rs` | 前缀、路径段、组合 schema、路径深度上限 |
+| `config/env/conflicts.rs` | 父子冲突、重复路径、防泄漏 |
+| `config/env/coercion.rs` | 标量、联合类型、`null`、无 `type` 推断 |
+| `config/env/containers.rs` | 数组/对象容器转换、容器内容校验 |
 | `config/schema.rs` | `schemars` 生成、Draft 2020-12/2019-09/07、离线引用、布尔 schema、JSON Pointer 转义 |
-| `config/nested_env.rs` | 深层环境变量路径、可空嵌套对象、`serde(flatten)`、嵌套枚举 |
-| `config/nested_merge.rs` | 深层对象合并、数组替换、`null`/标量覆盖 |
-| `config/nested_pipeline.rs` | 深层 JSON/TOML/环境变量流水线、深层校验路径、JSON Pointer 转义 |
-| `config/nested_deep.rs` | 映射套映射、递归树、嵌套 `flatten`、深层 kebab-case、数组套数组、任意深层路径、深层冲突 |
+| `config/nested/env.rs` | 深层环境变量路径、可空嵌套对象、`serde(flatten)`、嵌套枚举 |
+| `config/nested/merge.rs` | 深层对象合并、数组替换、`null`/标量覆盖 |
+| `config/nested/pipeline.rs` | 深层 JSON/TOML/环境变量流水线、深层校验路径、JSON Pointer 转义 |
+| `config/nested/deep.rs` | 映射套映射、递归树、嵌套 `flatten`、深层 kebab-case、数组套数组、任意深层路径、深层冲突 |
 | `config/errors.rs` | 错误 `Display`、`source` 链、`violations()` 访问器、公共 re-export |
 | `config/robustness.rs` | 确定性、并发共享 schema、随机层序列对比参考合并、深嵌套、Unicode、进程环境与非 Unicode 跳过 |
 | `config/properties.rs` | PBT：随机层序列对照参考合并模型、`i64`/`u64` 环境变量整数往返 |
@@ -195,7 +197,7 @@
 | `FC-INV-002` | `validation_runs_only_after_all_layers_are_merged`、`empty_loader_validates_empty_object`、`deserialize_error_exposes_serde_source` |
 | `FC-INV-003` | `repeated_full_pipeline_loads_are_deterministic`、`repeated_validation_errors_are_deterministic`、`env_variable_order_does_not_affect_result`、`random_layer_sequences_match_reference_merge`、`merge_layers_match_reference_model`、`concurrent_loads_share_schema_safely` |
 | `FC-INV-004` | `remote_and_file_refs_are_rejected_offline`、`concurrent_loads_share_schema_safely`、`errors_are_send_and_sync`；`unsafe_code = deny` 编译期约束 |
-| `FC-ERR-001` | `invalid_schema_error_exposes_detail_and_has_no_source` |
+| `FC-ERR-001` | `invalid_schema_error_exposes_detail_and_source` |
 | `FC-ERR-002` | `read_file_error_exposes_path_and_source`、`parse_file_error_exposes_path_format_and_source`、`unsupported_format_error_exposes_path`、`missing_file_reports_read_error`、`rejects_toml_nan_and_infinities` |
 | `FC-ERR-003` | `violation_display_marks_root_and_nested_paths`、`violation_paths_escape_slash_tilde_and_unicode`、`missing_required_violation_uses_root_pointer`、`additional_properties_violations_point_to_each_extra_field`、`deep_pointer_escapes_slash_and_tilde` |
 | `FC-ERR-004` | `env_mapping_error_exposes_variable_and_code_without_value`、`env_mapping_errors_never_echo_values` |
@@ -222,6 +224,26 @@
 | `FC-PRE-002` | `file_source_is_read_lazily_at_load_time` |
 | `FC-ERR-009` / `FC-INV-001` | `code_wraps_static_string_and_displays_it`、`codes_compare_by_value`、`try_new_accepts_valid_upper_snake_case_codes`、`try_new_rejects_invalid_codes` |
 
+### 4.3 变异测试（cargo-mutants）
+
+配置位于 `.cargo/mutants.toml`，只对生产代码生成变异；CI 由
+`.github/workflows/mutation.yml` 驱动：Pull Request 与 `main` 推送执行
+`--in-diff` 增量测试，每周一 03:00 UTC 与手动触发执行全量测试。
+
+当前配置模块基线（2026-12-11，`--in-place`）；该表为配置模块历史快照，全局排除规则以 `.cargo/mutants.toml` 为准（当前 10 条规则，其中部分属于 error/log/security 模块）。本日 `read_text_file` 改为限长读取后，配置模块变异体集合发生变化，需在 CI 全量运行中刷新基线：
+
+| 指标 | 数值 |
+| :--- | :--- |
+| 变异体总数 | 239 |
+| 被测试杀死 | 211 |
+| 不可编译（unviable） | 24 |
+| 显式排除的等价/不可判定变异 | 4 |
+| 存活（missed） | 0 |
+
+排除项均在 `.cargo/mutants.toml` 中注明理由：循环计数器自乘导致的死循环、
+`display_path` 仅影响预分配容量的等价算术、`merge_objects` 中被前置预检覆盖的
+深度自增，以及 `value_has_type` 中被 f64 整数回退覆盖的冗余布尔分支。
+
 ## 5. 变更记录
 
 | 日期 | 变更内容 | 兼容性 |
@@ -240,3 +262,7 @@
 | 2026-12-11 | 明确 `EnvMapping.reason` -> `code` 破坏性变更的版本策略：`0.1.0` 未发布，无弃用版本；迁移指引见 `docs/api/rustex-core/config.md` | 破坏性变更保持；补齐发布前兼容性记录 |
 | 2026-12-11 | 新增 `FC-PRE-009`：单文件 8 MiB 上限与配置合并深度 128 上限，超限返回 `FileTooLarge` / `MergeDepthExceeded`；新增 `CONFIG_FILE_TOO_LARGE`、`CONFIG_MERGE_DEPTH_EXCEEDED` 两个稳定错误码 | 非破坏性：正常配置不受影响；超大文件/超深合并由未定义行为变为结构化错误 |
 | 2026-12-11 | 配置端到端测试按模块重组：入口 `tests/config.rs`，子模块位于 `tests/config/`；后续业务模块按同样结构扩展 | 非破坏性：测试名称与语义不变，仅调整组织方式 |
+| 2026-12-11 | 引入自动变异测试：239 个变异体中 211 个被杀死、24 个 unviable、4 个等价/不可判定变异显式排除、0 个存活；新增 PR/`main` 增量与每周全量 CI | 非破坏性：测试与 CI 增强，无公共 API 变化 |
+| 2026-12-11 | 整理端到端测试目录：配置域共享设施与夹具从 `tests/` 根目录收敛到 `tests/config/support/`、`tests/config/fixtures/`；`env_*` / `nested_*` 子模块按主题归入 `config/env/`、`config/nested/` | 非破坏性：测试名称与语义不变，仅调整组织方式与夹具路径 |
+| 2026-12-11 | 整理单元测试目录：`src/config/tests/` 按被测模块分为 `env/`、`loader/`，`schema.rs` 与 `error/env_code.rs` 统一收敛；测试名称与断言不变，`env_code` 测试改挂到 `error::env_code::tests` | 非破坏性：仅调整文件组织方式与测试模块挂载点 |
+| 2026-12-11 | `ConfigError::InvalidSchema` 增加 typed `source()`；配置文件读取改为限长读取器，消除 metadata 与读取之间的 TOCTOU 窗口；`env` 测试拆分出 `schema.rs` | **破坏性**：`InvalidSchema` 新增 `source` 字段；行为不变 |

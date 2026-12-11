@@ -11,7 +11,7 @@ use super::*;
 
 const SCHEMA_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/config_schema.json"
+    "/tests/config/fixtures/config_schema.json"
 );
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -35,7 +35,7 @@ fn invalid_schema_error_contains_detail() {
     let error = ConfigSchema::from_json_schema(json!({ "type": 42 })).expect_err("invalid schema");
 
     match error {
-        ConfigError::InvalidSchema { detail } => assert!(!detail.is_empty()),
+        ConfigError::InvalidSchema { detail, .. } => assert!(!detail.is_empty()),
         other => panic!("unexpected error: {other}"),
     }
 }

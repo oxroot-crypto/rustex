@@ -6,8 +6,9 @@
 
 use std::fmt;
 
-use super::env_kind::EnvErrorKind;
 use crate::error::{ErrorCode, ErrorCodeProvider};
+
+use super::env_kind::EnvErrorKind;
 
 /// 环境变量映射失败的结构化错误码。
 ///
@@ -75,6 +76,10 @@ impl fmt::Display for EnvErrorCode {
         write!(formatter, "[{}] {}", self.as_str(), self.message())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/error/env_code.rs"]
+mod tests;
 
 impl From<EnvErrorKind> for EnvErrorCode {
     fn from(kind: EnvErrorKind) -> Self {

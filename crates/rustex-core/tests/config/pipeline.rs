@@ -10,10 +10,13 @@ use serde_json::json;
 
 use crate::support::{E2eConfig, E2eFeatures, E2eServer, TempFile};
 
-const BASE_JSON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/e2e/base.json");
+const BASE_JSON: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/config/fixtures/e2e/base.json"
+);
 const OVERLAY_TOML: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/e2e/overlay.toml"
+    "/tests/config/fixtures/e2e/overlay.toml"
 );
 
 fn full_loader() -> ConfigLoader {

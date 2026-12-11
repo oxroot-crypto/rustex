@@ -1,13 +1,13 @@
 //! 环境变量层的单元测试。
+//!
+//! 子模块按值转换与路径冲突检测拆分。
 
 // 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "env_coercion.rs"]
 mod coercion;
-
-#[path = "env_conflicts.rs"]
 mod conflicts;
+mod schema;
 
 use schemars::JsonSchema;
 use serde_json::{Value, json};

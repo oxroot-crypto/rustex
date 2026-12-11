@@ -44,7 +44,7 @@ struct MapConfig {
 fn fixture_schema_path() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/config_schema.json"
+        "/tests/config/fixtures/config_schema.json"
     )
     .to_owned()
 }
@@ -184,7 +184,7 @@ fn invalid_schema_is_rejected_with_detail() {
         let error = ConfigSchema::from_json_schema(document).expect_err("schema 必须无效");
 
         match error {
-            ConfigError::InvalidSchema { detail } => assert!(!detail.is_empty()),
+            ConfigError::InvalidSchema { detail, .. } => assert!(!detail.is_empty()),
             other => panic!("期望 InvalidSchema 错误，实际为 {other:?}"),
         }
     }

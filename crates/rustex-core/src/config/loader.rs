@@ -1,7 +1,7 @@
 //! 分层配置加载器。
 
 #[cfg(test)]
-#[path = "tests/loader_tests.rs"]
+#[path = "tests/loader/mod.rs"]
 mod tests;
 
 use std::path::PathBuf;

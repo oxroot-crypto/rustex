@@ -169,6 +169,16 @@ mod tests {
     }
 
     #[test]
+    fn error_code_validation_rejects_non_digit_punctuation_at_boundaries() {
+        for code in [
+            "A_/", "A_0", "A_9", "A_:", "A_@", "A_[", "A_`", "A_{", "A_é", "A_1a", "A_1_",
+        ] {
+            let valid = matches!(code, "A_0" | "A_9");
+            assert_eq!(ErrorCode::try_new(code).is_ok(), valid, "{code}");
+        }
+    }
+
+    #[test]
     fn invalid_error_code_display_is_stable() {
         assert_eq!(
             InvalidErrorCode("bad").to_string(),

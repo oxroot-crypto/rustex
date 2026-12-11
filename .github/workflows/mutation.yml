@@ -1,0 +1,98 @@
+name: Mutation
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    # 每周一 03:00 UTC 全量变异测试，避免只在手动触发时才执行。
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  incremental:
+    name: incremental mutation (pull request / main push)
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # --in-diff 需要与目标分支或上一个提交比较，必须取得完整历史。
+          fetch-depth: 0
+
+      - name: Compute relative diff
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff "origin/${{ github.base_ref }}...HEAD" | tee git.diff
+          else
+            git diff "${{ github.event.before }}...${{ github.sha }}" | tee git.diff
+          fi
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Run incremental mutation tests
+        run: cargo mutants --in-place --in-diff git.diff
+
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-incremental
+          path: mutants.out/
+          if-no-files-found: ignore
+
+  full:
+    name: full mutation (clock/log/config/error/CLI; weekly / manual)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Run full mutation tests
+        # 当前基线覆盖 clock / log / config / error 与 CLI；security 模块的
+        # 变异基线建立后再加入此列表，避免未收敛模块阻断全量任务。
+        run: |
+          cargo mutants --in-place --timeout 120 --build-timeout 120 \
+            -f crates/rustex-core/src/clock.rs \
+            -f crates/rustex-core/src/error.rs \
+            -f 'crates/rustex-core/src/log/**' \
+            -f 'crates/rustex-core/src/config/**' \
+            -f crates/rustex-cli/src/main.rs
+
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-full
+          path: mutants.out/
+          if-no-files-found: ignore

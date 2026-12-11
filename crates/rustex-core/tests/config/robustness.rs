@@ -13,10 +13,13 @@ use serde_json::{Map, Value, json};
 use crate::support::random::{Lcg, random_value, reference_merge};
 use crate::support::{E2eConfig, E2eFeatures, E2eServer, TempFile};
 
-const BASE_JSON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/e2e/base.json");
+const BASE_JSON: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/config/fixtures/e2e/base.json"
+);
 const OVERLAY_TOML: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/e2e/overlay.toml"
+    "/tests/config/fixtures/e2e/overlay.toml"
 );
 
 /// 确定性测试的重复次数。

@@ -10,9 +10,6 @@ mod env_kind;
 mod env_message;
 mod error_code;
 
-#[cfg(test)]
-mod env_code_tests;
-
 pub use env_code::EnvErrorCode;
 pub(crate) use env_kind::EnvErrorKind;
 pub use error_code::ConfigErrorCode;
@@ -89,12 +86,15 @@ impl fmt::Display for ConfigViolation {
 pub enum ConfigError {
     /// JSON Schema 无法编译，或引用了离线模式下不可解析的资源。
     ///
-    /// 底层校验器的原因以 `detail` 文本保留；为避免在公共 API 暴露依赖类型，
-    /// 本变体不附带 typed `source()`，调用方应读取 `detail` 或错误码。
+    /// `detail` 保留底层校验器的可读原因，`source()` 保留完整根因链；调用方可按需
+    /// 读取两者。
     #[error("JSON Schema 无效：{detail}")]
     InvalidSchema {
         /// 底层校验器给出的原因摘要。
         detail: String,
+        /// 底层 schema 编译错误。
+        #[source]
+        source: Box<dyn Error + Send + Sync + 'static>,
     },
 
     /// 配置文件读取失败。
@@ -353,6 +353,7 @@ mod tests {
             (
                 ConfigError::InvalidSchema {
                     detail: "bad".to_owned(),
+                    source: Box::new(io::Error::other("schema compile failure")),
                 },
                 ConfigErrorCode::InvalidSchema,
                 "CONFIG_INVALID_SCHEMA",

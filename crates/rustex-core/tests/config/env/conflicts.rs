@@ -3,7 +3,7 @@
 // 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use rustex_core::config::ConfigLoader;
+use rustex_core::config::{ConfigError, ConfigLoader};
 use serde_json::json;
 
 use crate::support::{assert_env_mapping_error, properties_schema};
@@ -27,6 +27,37 @@ fn parent_child_conflict_is_rejected() {
         .unwrap_err();
 
     assert_env_mapping_error(error, "APP_SERVER", "重叠路径");
+}
+
+#[test]
+fn path_conflict_message_uses_dot_separated_paths() {
+    let schema = properties_schema(json!({
+        "server": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "port": { "type": "integer" } }
+        }
+    }));
+
+    let error = ConfigLoader::new(schema)
+        .env(
+            "APP_",
+            [("APP_SERVER", r#"{"port":1}"#), ("APP_SERVER__PORT", "2")],
+        )
+        .load_value()
+        .unwrap_err();
+
+    match error {
+        ConfigError::EnvMapping { variable, code } => {
+            assert_eq!(variable, "APP_SERVER");
+            assert_eq!(code.as_str(), "CONFIG_ENV_PATH_CONFLICT");
+            assert_eq!(
+                code.message(),
+                "变量 `APP_SERVER` 与 `APP_SERVER__PORT` 映射到重叠路径（server 与 server.port）"
+            );
+        }
+        other => panic!("unexpected error: {other}"),
+    }
 }
 
 #[test]

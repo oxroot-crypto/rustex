@@ -94,15 +94,15 @@ fn unsupported_format_error_exposes_path() {
 }
 
 #[test]
-fn invalid_schema_error_exposes_detail_and_has_no_source() {
+fn invalid_schema_error_exposes_detail_and_source() {
     let error = ConfigSchema::from_json_schema(json!({ "type": 42 })).unwrap_err();
 
     match &error {
-        ConfigError::InvalidSchema { detail } => assert!(!detail.is_empty()),
+        ConfigError::InvalidSchema { detail, .. } => assert!(!detail.is_empty()),
         other => panic!("期望 InvalidSchema 错误，实际为 {other:?}"),
     }
     assert!(error.to_string().contains("JSON Schema 无效"));
-    assert!(Error::source(&error).is_none());
+    assert!(Error::source(&error).is_some());
     assert!(error.violations().is_none());
 }
 

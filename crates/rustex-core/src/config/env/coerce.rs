@@ -228,3 +228,99 @@ fn parse_json_or_string(raw: &str) -> Value {
         Err(_) => Value::String(raw.to_owned()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn nested_nullable(depth: usize) -> Value {
+        let mut schema = json!({ "type": "string" });
+        for _ in 0..depth {
+            schema = json!({ "anyOf": [schema, { "type": "null" }] });
+        }
+        schema
+    }
+
+    #[test]
+    fn nullable_variant_depth_limit_is_enforced_at_exact_boundary() {
+        let at_limit = nested_nullable(MAX_REF_DEPTH);
+        assert_eq!(
+            coerce(&json!({}), Some(&at_limit), "value").unwrap(),
+            json!("value")
+        );
+
+        let over_limit = nested_nullable(MAX_REF_DEPTH + 1);
+        assert_eq!(
+            coerce(&json!({}), Some(&over_limit), "value")
+                .unwrap_err()
+                .as_str(),
+            "CONFIG_ENV_NULLABLE_DEPTH_EXCEEDED"
+        );
+    }
+
+    #[test]
+    fn nullable_variant_with_only_null_branches_rejects_non_null_text() {
+        let schema = json!({
+            "anyOf": [
+                { "type": "null" },
+                { "type": ["null"] }
+            ]
+        });
+
+        assert_eq!(
+            coerce(&json!({}), Some(&schema), "1").unwrap_err().as_str(),
+            "CONFIG_ENV_EXPECTED_NULL"
+        );
+        assert_eq!(
+            coerce(&json!({}), Some(&schema), "null").unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn number_coercion_rejects_non_number_json_values() {
+        for raw in ["true", "null", "\"x\"", "[]", "{}"] {
+            assert_eq!(
+                coerce_number(raw).unwrap_err().as_str(),
+                "CONFIG_ENV_INVALID_NUMBER",
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn value_has_type_matrix_is_exact() {
+        assert!(value_has_type(&json!(null), "null"));
+        assert!(!value_has_type(&json!(1), "null"));
+
+        assert!(value_has_type(&json!(true), "boolean"));
+        assert!(!value_has_type(&json!(1), "boolean"));
+
+        assert!(value_has_type(&json!({}), "object"));
+        assert!(!value_has_type(&json!([]), "object"));
+
+        assert!(value_has_type(&json!([]), "array"));
+        assert!(!value_has_type(&json!({}), "array"));
+
+        assert!(value_has_type(&json!("x"), "string"));
+        assert!(!value_has_type(&json!(1), "string"));
+
+        assert!(value_has_type(&json!(1.5), "number"));
+        assert!(value_has_type(&json!(1), "number"));
+        assert!(!value_has_type(&json!("1"), "number"));
+
+        assert!(value_has_type(&json!(1), "integer"));
+        assert!(value_has_type(&json!(u64::MAX), "integer"));
+        assert!(value_has_type(&json!(1.0), "integer"));
+        assert!(!value_has_type(&json!(1.5), "integer"));
+        assert!(!value_has_type(&json!("1"), "integer"));
+        assert!(!value_has_type(&json!(true), "integer"));
+
+        assert!(!value_has_type(&json!(1), "unknown"));
+    }
+}

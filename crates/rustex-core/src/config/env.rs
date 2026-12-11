@@ -10,7 +10,7 @@ mod coerce;
 mod layer;
 
 #[cfg(test)]
-#[path = "tests/env_tests.rs"]
+#[path = "tests/env/mod.rs"]
 mod tests;
 
 use serde_json::{Map, Value};

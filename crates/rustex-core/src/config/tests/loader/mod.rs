@@ -1,9 +1,10 @@
 //! 配置加载器的单元测试。
+//!
+//! 子模块按加载器行为与文件读取拆分。
 
 // 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "loader_files.rs"]
 mod files;
 
 use schemars::JsonSchema;

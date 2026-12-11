@@ -1,8 +1,7 @@
 //! 环境变量错误码的单元测试。
 
+use crate::config::error::{EnvErrorCode, EnvErrorKind};
 use crate::error::ErrorCodeProvider;
-
-use super::{EnvErrorCode, EnvErrorKind};
 
 /// `EnvErrorKind` 的变体数量；新增变体时必须同步更新本表。
 const ENV_ERROR_KIND_COUNT: usize = 30;

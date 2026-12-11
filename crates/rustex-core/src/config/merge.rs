@@ -166,4 +166,85 @@ mod tests {
             ConfigError::MergeDepthExceeded { max, .. } if max == MAX_MERGE_DEPTH
         ));
     }
+
+    fn nested(depth: usize, leaf: Value) -> Value {
+        let mut value = leaf;
+        for _ in 0..depth {
+            value = json!({ "level": value });
+        }
+        value
+    }
+
+    #[test]
+    fn merge_depth_exactly_at_limit_is_allowed() {
+        let mut base = json!(0);
+        let overlay = nested(MAX_MERGE_DEPTH, json!(1));
+
+        merge_into(&mut base, overlay.clone()).expect("depth == MAX_MERGE_DEPTH must be allowed");
+
+        assert_eq!(base, overlay);
+    }
+
+    #[test]
+    fn merge_depth_one_over_limit_is_rejected_with_exact_depth() {
+        let mut base = json!(0);
+        let overlay = nested(MAX_MERGE_DEPTH + 1, json!(1));
+
+        let error = merge_into(&mut base, overlay).expect_err("depth > MAX_MERGE_DEPTH must fail");
+
+        assert!(matches!(
+            error,
+            ConfigError::MergeDepthExceeded { depth, max }
+                if depth == MAX_MERGE_DEPTH + 1 && max == MAX_MERGE_DEPTH
+        ));
+    }
+
+    #[test]
+    fn recursive_merge_exactly_at_limit_is_allowed() {
+        let mut base = nested(MAX_MERGE_DEPTH, json!({ "leaf": 1 }));
+        let overlay = nested(MAX_MERGE_DEPTH, json!({}));
+
+        merge_into(&mut base, overlay).expect("recursion at exactly MAX_MERGE_DEPTH must succeed");
+
+        let mut leaf = &base;
+        for _ in 0..MAX_MERGE_DEPTH {
+            leaf = &leaf["level"];
+        }
+        assert_eq!(leaf, &json!({ "leaf": 1 }));
+    }
+
+    #[test]
+    fn recursive_merge_one_over_limit_is_rejected_with_exact_depth() {
+        // 递归进入叶对象的标量字段时，实际调用深度达到 129。
+        let mut base = nested(MAX_MERGE_DEPTH, json!({ "leaf": 1 }));
+        let overlay = nested(MAX_MERGE_DEPTH, json!({ "extra": 2 }));
+
+        let error = merge_into(&mut base, overlay).expect_err("depth > MAX_MERGE_DEPTH must fail");
+
+        assert!(matches!(
+            error,
+            ConfigError::MergeDepthExceeded { depth, max }
+                if depth == MAX_MERGE_DEPTH + 1 && max == MAX_MERGE_DEPTH
+        ));
+    }
+
+    #[test]
+    fn value_depth_counts_arrays_exactly() {
+        let mut overlay = json!(1);
+        for _ in 0..MAX_MERGE_DEPTH {
+            overlay = json!([overlay]);
+        }
+        let mut base = json!(0);
+        merge_into(&mut base, overlay.clone()).expect("array depth == MAX_MERGE_DEPTH is allowed");
+
+        let mut too_deep = json!(1);
+        for _ in 0..=MAX_MERGE_DEPTH {
+            too_deep = json!([too_deep]);
+        }
+        let error = merge_into(&mut json!(0), too_deep).expect_err("array depth over limit fails");
+        assert!(matches!(
+            error,
+            ConfigError::MergeDepthExceeded { depth, .. } if depth == MAX_MERGE_DEPTH + 1
+        ));
+    }
 }

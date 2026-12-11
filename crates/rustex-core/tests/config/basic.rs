@@ -17,7 +17,10 @@ struct AppConfig {
 #[test]
 fn layers_toml_file_and_environment_variables() {
     let schema = ConfigSchema::for_type::<AppConfig>().unwrap();
-    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/app.toml");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/config/fixtures/app.toml"
+    );
 
     let config = ConfigLoader::new(schema)
         .file(fixture)

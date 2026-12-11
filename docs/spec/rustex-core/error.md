@@ -43,14 +43,21 @@
 | 约束编号 | 对应测试 | 验证状态 |
 | :--- | :--- | :--- |
 | `FC-PRE-001` | `try_new_accepts_valid_upper_snake_case_codes`、`try_new_rejects_invalid_codes`、`new_rejects_invalid_code` | Passed |
-| `FC-PRE-002` | `crates/rustex-core/src/config/error/error_code.rs::codes_are_stable_upper_snake_case`、`crates/rustex-core/src/config/error/env_code_tests.rs::all_env_error_codes_are_stable_and_non_empty`（跨模块审计） | Passed |
+| `FC-PRE-002` | `crates/rustex-core/src/config/error/error_code.rs::codes_are_stable_upper_snake_case`、`crates/rustex-core/src/config/tests/error/env_code.rs::all_env_error_codes_are_stable_and_non_empty`（跨模块审计） | Passed |
 | `FC-POST-001` | `code_wraps_static_string_and_displays_it`、`codes_compare_by_value` | Passed |
 | `FC-POST-002` | `coded_error_blanket_impl_accepts_error_code_provider` | Passed |
 | `FC-INV-001` | 错误码表测试 + 代码审计；`errors_are_send_and_sync`（`ConfigError` 实现 `CodedError`） | Passed |
 | `FC-INV-002` | `unsafe_code = deny` 编译期约束；本模块无 IO/网络/环境访问 | Passed |
 | `FC-STA-001` | 不适用（无状态机） | N/A |
 | `FC-ERR-001` | `try_new_rejects_invalid_codes`、`new_rejects_invalid_code`、`invalid_error_code_display_is_stable` | Passed |
-| `FC-ERR-002` | `try_new_rejects_invalid_codes` | Passed |
+| `FC-ERR-002` | `try_new_rejects_invalid_codes`、`error_code_validation_rejects_non_digit_punctuation_at_boundaries` | Passed |
+
+### 4.1 变异测试
+
+`error.rs` 与 CLI 入口的变异测试由 `.github/workflows/mutation.yml` 自动执行。
+2026-12-11 基线共 45 个变异体：43 个被杀死、1 个 unviable、1 个显式排除、
+0 个存活。`is_valid_error_code` 的循环计数器 `index *= 1` 死循环变异因只能以
+timeout 暴露，已在 `.cargo/mutants.toml` 中显式排除。
 
 ## 5. 变更记录
 
@@ -59,3 +66,5 @@
 | 2026-12-11 | 初稿：定义 `ErrorCode`、`ErrorCodeProvider`、`CodedError` 与 `InvalidErrorCode` 的 Pre / Post / Invariant / Error 契约 | — |
 | 2026-12-11 | `ErrorCode::new` 增加格式断言，新增 `ErrorCode::try_new` 与 `InvalidErrorCode`；非法码在构造时显式失败 | 非破坏性：合法静态码行为不变；非法码原先被静默接受，现按契约显式失败 |
 | 2026-12-11 | `InvalidErrorCode` 携带被拒绝的错误码原文，新增只读访问器 `code()`；错误消息包含具体非法码 | **破坏性**：`InvalidErrorCode` 由 unit struct 变为带字段 struct；需要错误上下文的调用方可读取 `code()` |
+| 2026-12-11 | `EnvErrorCode` 稳定性测试文件迁移至 `src/config/tests/error/env_code.rs`，同步更新追溯矩阵路径 | 非破坏性：测试名称与断言不变 |
+| 2026-12-11 | 补充错误码字符边界测试与变异测试基线：共享 error/CLI 44 个变异体 0 存活；死循环变异显式排除 | 非破坏性：测试与 CI 增强 |

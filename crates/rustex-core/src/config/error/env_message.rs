@@ -166,3 +166,72 @@ fn invalid_boolean_message() -> String {
 fn invalid_container_message(kind: &str) -> String {
     format!("期望 {kind}，实际值不是合法 JSON {kind}")
 }
+
+#[cfg(test)]
+mod tests {
+    // 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{EnvErrorCode, EnvErrorKind};
+
+    fn message(kind: EnvErrorKind) -> String {
+        EnvErrorCode::from(kind).message()
+    }
+
+    #[test]
+    fn error_messages_are_exact_for_contextual_errors() {
+        assert_eq!(
+            message(EnvErrorKind::PathTooDeep {
+                segments: 65,
+                max: 64,
+            }),
+            "路径包含 65 段，超过上限 64 段"
+        );
+        assert_eq!(
+            message(EnvErrorKind::UnknownKeyAdditionalPropertiesFalse {
+                key: "extra".to_owned(),
+            }),
+            "schema 未声明属性 `extra`，且 `additionalProperties` 为 false"
+        );
+        assert_eq!(
+            message(EnvErrorKind::NullableDepthExceeded { max: 32 }),
+            "可空组合 schema 解析层数过深（上限 32 层）"
+        );
+        assert_eq!(
+            message(EnvErrorKind::RefNotLocal {
+                reference: "http://example.com/schema".to_owned(),
+            }),
+            "仅支持同文档本地 `$ref`，实际引用为 `http://example.com/schema`"
+        );
+        assert_eq!(
+            message(EnvErrorKind::RefUnresolved {
+                reference: "#/missing".to_owned(),
+            }),
+            "无法解析 `$ref`：`#/missing`"
+        );
+        assert_eq!(
+            message(EnvErrorKind::ParentNotObject {
+                segment: "server".to_owned(),
+            }),
+            "路径 `server` 的父节点不是对象"
+        );
+        assert_eq!(
+            message(EnvErrorKind::NonObjectConflict {
+                segment: "server".to_owned(),
+            }),
+            "路径 `server` 与已有非对象值冲突"
+        );
+        assert_eq!(
+            message(EnvErrorKind::UnionMismatch {
+                expected: "string".to_owned(),
+            }),
+            "期望类型 `string`，实际值无法解析为其中任一类型"
+        );
+        assert_eq!(
+            message(EnvErrorKind::UnsupportedSchemaType {
+                kind: "custom".to_owned(),
+            }),
+            "不支持的 schema 类型 `custom`"
+        );
+    }
+}

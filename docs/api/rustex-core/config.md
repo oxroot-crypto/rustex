@@ -402,7 +402,7 @@ pub fn from_json_schema(document: serde_json::Value) -> Result<Self, ConfigError
 **返回**
 
 - 编译成功：`Ok(ConfigSchema)`。
-- 编译失败：`Err(ConfigError::InvalidSchema { detail })`。
+- 编译失败：`Err(ConfigError::InvalidSchema { detail, source })`。
 
 **错误场景**
 
@@ -513,7 +513,7 @@ pub fn from_json_file(path: impl AsRef<Path>) -> Result<Self, ConfigError>
 | 文件不存在、无权限、不是 UTF-8 | `ConfigError::ReadFile { path, source }` |
 | 文件超过 8 MiB | `ConfigError::FileTooLarge { path, max_bytes, actual_bytes }` |
 | 文件内容不是合法 JSON | `ConfigError::ParseFile { path, format: Json, source }` |
-| JSON 合法但不是有效 schema | `ConfigError::InvalidSchema { detail }` |
+| JSON 合法但不是有效 schema | `ConfigError::InvalidSchema { detail, source }` |
 
 **注意**
 
@@ -969,7 +969,10 @@ assert!(violations[0].to_string().contains("/port"));
 ```rust
 #[non_exhaustive]
 pub enum ConfigError {
-    InvalidSchema { detail: String },
+    InvalidSchema {
+        detail: String,
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
     ReadFile { path: PathBuf, source: std::io::Error },
     UnsupportedFormat { path: PathBuf },
     FileTooLarge {
@@ -1004,7 +1007,7 @@ pub enum ConfigError {
 
 | 变体 | 触发场景 | 关键字段 | `source()` |
 | :--- | :--- | :--- | :--- |
-| `InvalidSchema` | JSON Schema 无法编译，或引用离线不可解析资源 | `detail` | 无 |
+| `InvalidSchema` | JSON Schema 无法编译，或引用离线不可解析资源 | `detail`、`source` | JSON Schema 编译错误 |
 | `ReadFile` | 文件读取失败、不是 UTF-8、路径是目录等 | `path`、`source` | `io::Error` |
 | `UnsupportedFormat` | 扩展名不是 `.json` / `.toml` | `path` | 无 |
 | `FileTooLarge` | 配置文件超过 8 MiB | `path`、`max_bytes`、`actual_bytes` | 无 |
@@ -2371,24 +2374,25 @@ std::fs::write(
 
 ### 14.2 端到端测试套件
 
-入口为 `crates/rustex-core/tests/config.rs`，子模块位于 `crates/rustex-core/tests/config/`；
-后续其它业务模块可按同样结构新增 `tests/<module>.rs` 与 `tests/<module>/`。
+入口为 `crates/rustex-core/tests/config.rs`，配置域子模块、共享设施与夹具均位于
+`crates/rustex-core/tests/config/` 下；后续其它业务模块可按同样结构新增
+`tests/<module>.rs` 与 `tests/<module>/`，单文件套件（如 `tests/clock.rs`）可直接放在根目录。
 
 | 套件 | 覆盖 |
 | :--- | :--- |
 | `tests/config/basic.rs` | 公共 API 基础端到端：TOML + 环境变量 + 类型化加载 |
 | `tests/config/pipeline.rs` | 全链路分层、合并、校验时机、懒加载 |
 | `tests/config/files.rs` | JSON/TOML、扩展名、日期时间、NaN/∞、文件系统错误 |
-| `tests/config/env_mapping.rs` | `$ref`、`additionalProperties`、属性名归一化、未知键 |
-| `tests/config/env_paths.rs` | 前缀、路径段、组合 schema、路径深度上限 |
-| `tests/config/env_conflicts.rs` | 父子冲突、重复路径、防泄漏 |
-| `tests/config/env_coercion.rs` | 标量、联合类型、可空分支、无 `type` 推断 |
-| `tests/config/env_containers.rs` | 数组/对象容器转换、容器内容校验 |
+| `tests/config/env/mapping.rs` | `$ref`、`additionalProperties`、属性名归一化、未知键 |
+| `tests/config/env/paths.rs` | 前缀、路径段、组合 schema、路径深度上限 |
+| `tests/config/env/conflicts.rs` | 父子冲突、重复路径、防泄漏 |
+| `tests/config/env/coercion.rs` | 标量、联合类型、可空分支、无 `type` 推断 |
+| `tests/config/env/containers.rs` | 数组/对象容器转换、容器内容校验 |
 | `tests/config/schema.rs` | schema 生成、draft、离线引用、布尔 schema、JSON Pointer |
-| `tests/config/nested_env.rs` | 深层环境变量路径、可空嵌套对象、flatten、嵌套枚举 |
-| `tests/config/nested_merge.rs` | 深层对象合并、数组替换、`null`/标量覆盖 |
-| `tests/config/nested_pipeline.rs` | 深层 JSON/TOML/环境变量流水线、深层校验路径 |
-| `tests/config/nested_deep.rs` | 映射套映射、递归树、深层 flatten、数组套数组、根 `$ref`/根可空 |
+| `tests/config/nested/env.rs` | 深层环境变量路径、可空嵌套对象、flatten、嵌套枚举 |
+| `tests/config/nested/merge.rs` | 深层对象合并、数组替换、`null`/标量覆盖 |
+| `tests/config/nested/pipeline.rs` | 深层 JSON/TOML/环境变量流水线、深层校验路径 |
+| `tests/config/nested/deep.rs` | 映射套映射、递归树、深层 flatten、数组套数组、根 `$ref`/根可空 |
 | `tests/config/errors.rs` | 错误 `Display`、`source` 链、`violations()` |
 | `tests/config/robustness.rs` | 确定性、并发、随机合并性质、Unicode、进程环境 |
 | `tests/config/properties.rs` | PBT：随机层序列对照参考合并模型、`i64`/`u64` 环境变量整数往返 |

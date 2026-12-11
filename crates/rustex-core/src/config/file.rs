@@ -3,7 +3,7 @@
 //! 只负责把磁盘文件转换为 JSON 兼容值，不做 schema 校验；读取前检查 8 MiB
 //! 大小上限，避免误读超大文件导致内存耗尽。
 
-use std::{fmt, fs, path::Path};
+use std::{fmt, fs, io::Read as _, path::Path};
 
 use serde_json::{Map, Value};
 
@@ -31,7 +31,11 @@ pub(crate) fn read_json_file(path: &Path) -> Result<Value, ConfigError> {
 
 /// 读取文本文件，并在读取前检查大小上限。
 fn read_text_file(path: &Path) -> Result<String, ConfigError> {
-    let metadata = fs::metadata(path).map_err(|source| ConfigError::ReadFile {
+    let file = fs::File::open(path).map_err(|source| ConfigError::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let metadata = file.metadata().map_err(|source| ConfigError::ReadFile {
         path: path.to_path_buf(),
         source,
     })?;
@@ -42,10 +46,24 @@ fn read_text_file(path: &Path) -> Result<String, ConfigError> {
             actual_bytes: metadata.len(),
         });
     }
-    fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
-        path: path.to_path_buf(),
-        source,
-    })
+
+    // 使用限长读取器，防止文件在 metadata 检查后增长导致无界内存分配。
+    let mut text = String::new();
+    let read = file
+        .take(MAX_CONFIG_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|source| ConfigError::ReadFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if read as u64 > MAX_CONFIG_FILE_BYTES {
+        return Err(ConfigError::FileTooLarge {
+            path: path.to_path_buf(),
+            max_bytes: MAX_CONFIG_FILE_BYTES,
+            actual_bytes: read as u64,
+        });
+    }
+    Ok(text)
 }
 
 /// 按指定格式解析文本。
@@ -227,6 +245,28 @@ mod tests {
         let error = load_file(Path::new("does-not-exist.yaml")).expect_err("unsupported format");
 
         assert!(matches!(error, ConfigError::UnsupportedFormat { .. }));
+    }
+
+    #[test]
+    fn size_limit_is_exactly_eight_mebibytes() {
+        assert_eq!(MAX_CONFIG_FILE_BYTES, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn accepts_file_exactly_at_limit() {
+        let id = NEXT_OVERSIZED_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("rustex-at-limit-{}-{id}.json", std::process::id()));
+        let file = std::fs::File::create(&path).expect("create at-limit file");
+        file.set_len(MAX_CONFIG_FILE_BYTES)
+            .expect("set at-limit length");
+        drop(file);
+
+        let text = read_text_file(&path).expect("exactly-at-limit file must be accepted");
+        // 清理失败不影响测试结论；临时目录由操作系统最终回收。
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(u64::try_from(text.len()).unwrap(), MAX_CONFIG_FILE_BYTES);
     }
 
     #[test]

@@ -2,5 +2,31 @@
 test_tool = "cargo"
 exclude_globs = [
     "crates/rustex-core/src/config/tests/**",
+    "crates/rustex-core/src/log/tests/**",
+    "crates/rustex-core/src/security/tests/**",
     "crates/rustex-core/tests/**",
+]
+exclude_re = [
+    # 循环计数器 `index += 1` 变为 `index *= 1` 会进入死循环，只能以 timeout
+    # 暴露，无法用断言区分；显式排除该构造性变异，真实超时仍由 --timeout 保护。
+    'replace \+= with \*= in is_valid_error_code',
+    # display_path 的 capacity 只影响预分配大小，不影响连接结果；加减乘法均为等价变异。
+    'replace \+ with [-*] in display_path',
+    # 递归深度在进入 merge_objects 前已由 value_depth 预检；这里的 +1 自增
+    # 对合法输入不可观察，属于等价变异。
+    'replace \+ with \* in merge_objects',
+    # civil_from_days 的负数天数分支对 u64 毫秒输入不可达（天数恒 >= 0）。
+    'crates/rustex-core/src/log/format\.rs:47:',
+    # LogError::serialize 仅承接 JSON 序列化失败；当前记录字段全是 u64 / &str，
+    # 该路径在公共 API 下不可达，属于防御性代码。
+    'replace LogError::serialize -> Self with',
+    # `is_i64() || is_u64()` 后的 f64 整数回退覆盖了全部 u64 值；将前两个
+    # 分支改为 && 对可观察行为等价。
+    'crates/rustex-core/src/config/env/coerce\.rs:218:17:',
+    # Drop 零化在安全 Rust 下不可观测；由 zeroize crate、类型不实现 Clone
+    # 以及代码审计共同保证。以下四个变异为等价变异，显式排除。
+    'Drop for SharedSecret>::drop',
+    'Drop for SecretBytes>::drop',
+    'Drop for MlDsaSigningKey>::drop',
+    'Drop for MlKemDecapsulationKey>::drop',
 ]

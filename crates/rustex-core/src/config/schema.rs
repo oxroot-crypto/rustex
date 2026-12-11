@@ -55,6 +55,7 @@ impl ConfigSchema {
             .build(&document)
             .map_err(|source| ConfigError::InvalidSchema {
                 detail: source.to_string(),
+                source: Box::new(source),
             })?;
         Ok(Self {
             document,
@@ -241,5 +242,5 @@ fn append_pointer_segment(base: &str, segment: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "tests/schema_tests.rs"]
+#[path = "tests/schema.rs"]
 mod tests;
