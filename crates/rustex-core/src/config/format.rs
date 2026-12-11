@@ -40,6 +40,9 @@ impl ConfigFormat {
     }
 
     /// 返回格式的展示名称。
+    ///
+    /// # Returns
+    /// 稳定的全大写名称：`"JSON"` 或 `"TOML"`。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Json => "JSON",

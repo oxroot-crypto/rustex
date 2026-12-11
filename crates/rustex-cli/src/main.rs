@@ -4,12 +4,15 @@
 
 use std::io::{self, Write as _};
 
+use anyhow::Context as _;
+
 /// 程序入口：向标准输出写入一行名称与版本。
 ///
 /// # Errors
-/// 标准输出写入失败时返回对应的 [`io::Error`]。
-fn main() -> Result<(), io::Error> {
+/// 标准输出写入失败时返回带上下文的 [`anyhow::Error`]。
+fn main() -> anyhow::Result<()> {
     let stdout = io::stdout();
     let mut handle = stdout.lock();
-    writeln!(handle, "rustex {}", rustex_core::VERSION)
+    writeln!(handle, "rustex {}", rustex_core::VERSION).context("写入版本信息失败")?;
+    Ok(())
 }

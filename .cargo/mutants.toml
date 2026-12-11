@@ -1,0 +1,6 @@
+# cargo-mutants 配置：变异测试只针对实现代码，测试夹具由测试套件自身覆盖。
+test_tool = "cargo"
+exclude_globs = [
+    "crates/rustex-core/src/config/tests/**",
+    "crates/rustex-core/tests/**",
+]

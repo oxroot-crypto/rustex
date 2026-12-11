@@ -6,8 +6,8 @@
 //!   也支持通过 `schemars` 从 Rust 类型生成 Draft 2020-12 schema。
 //! - [`ConfigLoader`] 按调用顺序叠加内联值、JSON/TOML 文件与环境变量层，对象深度合并，
 //!   数组与标量整体替换；所有层合并完成后统一执行 schema 校验，再反序列化为强类型配置。
-//! - 环境变量按 schema 声明解析键路径与类型，未知键、歧义键、冲突路径与类型转换失败
-//!   均返回结构化错误，不做静默回退。
+//! - 环境变量按 schema 声明解析键路径与类型，未知键、歧义键、冲突路径、路径深度超限
+//!   与类型转换失败均返回结构化错误，不做静默回退。
 //!
 //! schema 编译与校验全程离线，不访问网络，也不支持跨文档引用。
 //!
@@ -71,7 +71,7 @@ mod loader;
 mod merge;
 mod schema;
 
-pub use error::{ConfigError, ConfigViolation};
+pub use error::{ConfigError, ConfigErrorCode, ConfigViolation, EnvErrorCode};
 pub use format::ConfigFormat;
 pub use loader::ConfigLoader;
 pub use schema::ConfigSchema;

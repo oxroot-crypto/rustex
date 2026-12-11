@@ -1,8 +1,7 @@
 //! 配置加载的健壮性端到端测试：确定性、并发、随机合并性质、Unicode 与进程环境。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod support;
 
 use std::process::Command;
 
@@ -10,13 +9,24 @@ use rustex_core::config::{ConfigLoader, ConfigSchema};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use support::{E2eConfig, E2eFeatures, E2eServer, TempFile};
+
+use crate::support::random::{Lcg, random_value, reference_merge};
+use crate::support::{E2eConfig, E2eFeatures, E2eServer, TempFile};
 
 const BASE_JSON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/e2e/base.json");
 const OVERLAY_TOML: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/e2e/overlay.toml"
 );
+
+/// 确定性测试的重复次数。
+const REPEAT_COUNT: usize = 50;
+/// 随机合并测试的种子数量。
+const RANDOM_SEED_COUNT: u64 = 200;
+/// 大对象测试的字段数量。
+const LARGE_OBJECT_FIELDS: usize = 500;
+/// 深层嵌套测试的层数。
+const DEEP_NESTING_LEVELS: usize = 30;
 
 fn full_loader() -> ConfigLoader {
     let schema = ConfigSchema::for_type::<E2eConfig>().unwrap();
@@ -43,7 +53,7 @@ fn expected_config() -> E2eConfig {
             port: 8100,
         },
         description: Some("基础配置 🚀".to_owned()),
-        features: E2eFeatures { beta: true },
+        features: E2eFeatures { beta_enabled: true },
     }
 }
 
@@ -65,7 +75,7 @@ fn invalid_validation_loader() -> ConfigLoader {
 fn repeated_full_pipeline_loads_are_deterministic() {
     let first = full_loader().load_value().unwrap();
 
-    for _ in 0..50 {
+    for _ in 0..REPEAT_COUNT {
         assert_eq!(full_loader().load_value().unwrap(), first);
     }
 }
@@ -79,7 +89,7 @@ fn repeated_validation_errors_are_deterministic() {
         .expect("应为校验错误")
         .to_vec();
 
-    for _ in 0..50 {
+    for _ in 0..REPEAT_COUNT {
         let error = invalid_validation_loader().load_value().unwrap_err();
         assert_eq!(error.violations().unwrap().to_vec(), first);
     }
@@ -140,70 +150,11 @@ fn concurrent_loads_share_schema_safely() {
     });
 }
 
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        self.0
-    }
-
-    fn below(&mut self, upper: u64) -> u64 {
-        self.next() % upper
-    }
-}
-
-fn random_value(rng: &mut Lcg, depth: u32) -> Value {
-    let variants = if depth == 0 { 4 } else { 7 };
-    match rng.below(variants) {
-        0 => Value::Null,
-        1 => Value::Bool(rng.below(2) == 0),
-        2 => Value::Number((rng.below(200) as i64 - 100).into()),
-        3 => Value::String(format!("s{}", rng.below(8))),
-        4 => Value::Array(
-            (0..rng.below(4))
-                .map(|_| random_value(rng, depth - 1))
-                .collect(),
-        ),
-        5 => {
-            let mut object = Map::new();
-            for key in ["a", "b", "c"] {
-                if rng.below(2) == 0 {
-                    object.insert(key.to_owned(), random_value(rng, depth - 1));
-                }
-            }
-            Value::Object(object)
-        }
-        _ => Value::String(String::new()),
-    }
-}
-
-fn reference_merge(base: &Value, overlay: &Value) -> Value {
-    match (base, overlay) {
-        (Value::Object(base_map), Value::Object(overlay_map)) => {
-            let mut merged = base_map.clone();
-            for (key, overlay_value) in overlay_map {
-                match merged.get_mut(key) {
-                    Some(slot) => *slot = reference_merge(slot, overlay_value),
-                    None => {
-                        merged.insert(key.clone(), overlay_value.clone());
-                    }
-                }
-            }
-            Value::Object(merged)
-        }
-        (_, overlay_value) => overlay_value.clone(),
-    }
-}
-
 #[test]
 fn random_layer_sequences_match_reference_merge() {
     let schema = ConfigSchema::from_json_schema(json!({})).unwrap();
 
-    for seed in 0..200 {
+    for seed in 0..RANDOM_SEED_COUNT {
         let mut rng = Lcg(seed);
         let layer_count = 1 + rng.below(5);
         let layers = (0..layer_count)
@@ -230,7 +181,7 @@ fn large_flat_config_is_validated() {
     }))
     .unwrap();
     let mut object = Map::new();
-    for index in 0..500 {
+    for index in 0..LARGE_OBJECT_FIELDS {
         object.insert(format!("key_{index}"), json!(index));
     }
 
@@ -239,8 +190,11 @@ fn large_flat_config_is_validated() {
         .load_value()
         .unwrap();
 
-    assert_eq!(value.as_object().unwrap().len(), 500);
-    assert_eq!(value["key_499"], 499);
+    assert_eq!(value.as_object().unwrap().len(), LARGE_OBJECT_FIELDS);
+    assert_eq!(
+        value[format!("key_{}", LARGE_OBJECT_FIELDS - 1).as_str()],
+        json!(LARGE_OBJECT_FIELDS - 1)
+    );
 }
 
 #[test]
@@ -254,13 +208,13 @@ fn deeply_nested_objects_merge() {
     }
 
     let merged = ConfigLoader::new(ConfigSchema::from_json_schema(json!({})).unwrap())
-        .layer(nested(30, 0))
-        .layer(nested(30, 1))
+        .layer(nested(DEEP_NESTING_LEVELS, 0))
+        .layer(nested(DEEP_NESTING_LEVELS, 1))
         .load_value()
         .unwrap();
 
     let mut cursor = &merged;
-    for _ in 0..30 {
+    for _ in 0..DEEP_NESTING_LEVELS {
         cursor = &cursor["level"];
     }
     assert_eq!(cursor, 1);
@@ -321,9 +275,10 @@ fn env_from_process_child() {
 #[test]
 fn env_from_process_reads_process_environment() {
     let output = Command::new(std::env::current_exe().unwrap())
+        // 测试入口为 tests/config.rs，子进程中的完整测试名带 robustness:: 前缀。
         .args([
             "--exact",
-            "env_from_process_child",
+            "robustness::env_from_process_child",
             "--ignored",
             "--test-threads=1",
         ])
@@ -370,9 +325,10 @@ fn env_from_process_skips_non_unicode_values() {
     let invalid_value = std::ffi::OsString::from_wide(&[0xD800]);
     let invalid_name = std::ffi::OsString::from_wide(&[0xDC00]);
     let output = Command::new(std::env::current_exe().unwrap())
+        // 测试入口为 tests/config.rs，子进程中的完整测试名带 robustness:: 前缀。
         .args([
             "--exact",
-            "env_from_process_non_unicode_child",
+            "robustness::env_from_process_non_unicode_child",
             "--ignored",
             "--test-threads=1",
         ])

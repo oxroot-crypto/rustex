@@ -1,6 +1,7 @@
 //! 配置文件读取与解析。
 //!
-//! 只负责把磁盘文件转换为 JSON 兼容值，不做 schema 校验。
+//! 只负责把磁盘文件转换为 JSON 兼容值，不做 schema 校验；读取前检查 8 MiB
+//! 大小上限，避免误读超大文件导致内存耗尽。
 
 use std::{fmt, fs, path::Path};
 
@@ -8,25 +9,43 @@ use serde_json::{Map, Value};
 
 use crate::config::{ConfigError, ConfigFormat};
 
+/// 单个配置文件的最大字节数：8 MiB。
+///
+/// 该上限用于避免误读超大文件导致内存耗尽；正常配置远小于该值。
+const MAX_CONFIG_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// 读取并解析配置值文件，格式由扩展名决定。
 pub(crate) fn load_file(path: &Path) -> Result<Value, ConfigError> {
     let format = ConfigFormat::from_path(path).ok_or_else(|| ConfigError::UnsupportedFormat {
         path: path.to_path_buf(),
     })?;
-    let text = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let text = read_text_file(path)?;
     parse_str(&text, format, path)
 }
 
 /// 读取并解析 JSON schema 文件。
 pub(crate) fn read_json_file(path: &Path) -> Result<Value, ConfigError> {
-    let text = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
+    let text = read_text_file(path)?;
+    parse_str(&text, ConfigFormat::Json, path)
+}
+
+/// 读取文本文件，并在读取前检查大小上限。
+fn read_text_file(path: &Path) -> Result<String, ConfigError> {
+    let metadata = fs::metadata(path).map_err(|source| ConfigError::ReadFile {
         path: path.to_path_buf(),
         source,
     })?;
-    parse_str(&text, ConfigFormat::Json, path)
+    if metadata.len() > MAX_CONFIG_FILE_BYTES {
+        return Err(ConfigError::FileTooLarge {
+            path: path.to_path_buf(),
+            max_bytes: MAX_CONFIG_FILE_BYTES,
+            actual_bytes: metadata.len(),
+        });
+    }
+    fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// 按指定格式解析文本。
@@ -101,13 +120,18 @@ impl fmt::Display for TomlConversionError {
 impl std::error::Error for TomlConversionError {}
 
 #[cfg(test)]
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use serde_json::json;
 
     use super::*;
 
     const MEMORY_PATH: &str = "memory.json";
+
+    static NEXT_OVERSIZED_ID: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn parses_valid_json() {
@@ -203,5 +227,32 @@ mod tests {
         let error = load_file(Path::new("does-not-exist.yaml")).expect_err("unsupported format");
 
         assert!(matches!(error, ConfigError::UnsupportedFormat { .. }));
+    }
+
+    #[test]
+    fn rejects_file_larger_than_limit() {
+        let id = NEXT_OVERSIZED_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("rustex-oversized-{}-{id}.json", std::process::id()));
+        let file = std::fs::File::create(&path).expect("create oversized file");
+        file.set_len(MAX_CONFIG_FILE_BYTES + 1)
+            .expect("set oversized length");
+        drop(file);
+
+        let error = load_file(&path).expect_err("oversized file must be rejected");
+        // 清理失败不影响测试结论；临时目录由操作系统最终回收。
+        std::fs::remove_file(&path).ok();
+
+        match error {
+            ConfigError::FileTooLarge {
+                max_bytes,
+                actual_bytes,
+                ..
+            } => {
+                assert_eq!(max_bytes, MAX_CONFIG_FILE_BYTES);
+                assert_eq!(actual_bytes, MAX_CONFIG_FILE_BYTES + 1);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 }

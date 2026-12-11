@@ -1,17 +1,18 @@
 //! 配置错误语义的端到端测试：Display、source 链、违规访问器与 API 导出。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod support;
 
 use std::error::Error;
 
 use rustex_core::config::{ConfigError, ConfigLoader, ConfigSchema};
 use serde::Deserialize;
 use serde_json::json;
-use support::TempFile;
+
+use crate::support::TempFile;
 
 #[derive(Debug, Deserialize)]
+// 字段仅用于反序列化校验，测试不直接读取。
 #[allow(dead_code)]
 struct PortConfig {
     port: u16,
@@ -41,16 +42,20 @@ fn validation_schema() -> ConfigSchema {
 
 #[test]
 fn read_file_error_exposes_path_and_source() {
-    let path = std::env::temp_dir().join("rustex-e2e-errors-read.json");
+    let file = TempFile::new("json", "");
+    let path = file.path().to_path_buf();
+    drop(file);
+
     let error = ConfigLoader::new(validation_schema())
         .file(&path)
         .load_value()
         .unwrap_err();
 
     let display = error.to_string();
-    assert!(display.contains("rustex-e2e-errors-read.json"));
+    assert!(display.contains(&path.display().to_string()));
     assert!(matches!(&error, ConfigError::ReadFile { .. }));
-    assert!(Error::source(&error).is_some());
+    let cause = Error::source(&error).expect("必须保留读取根因").to_string();
+    assert!(display.contains(&cause), "Display 缺少根因：{display}");
     assert!(error.violations().is_none());
 }
 
@@ -68,6 +73,10 @@ fn parse_file_error_exposes_path_format_and_source() {
     assert!(matches!(&error, ConfigError::ParseFile { .. }));
     let source = Error::source(&error).expect("必须保留解析根因");
     assert!(!source.to_string().is_empty());
+    assert!(
+        display.contains(&source.to_string()),
+        "Display 缺少根因：{display}"
+    );
 }
 
 #[test]
@@ -138,7 +147,7 @@ fn violation_display_marks_root_and_nested_paths() {
 }
 
 #[test]
-fn env_mapping_error_exposes_variable_and_reason_without_value() {
+fn env_mapping_error_exposes_variable_and_code_without_value() {
     const SECRET: &str = "super-secret-42";
     let error = ConfigLoader::new(integer_schema())
         .env("APP_", [("APP_SECRET", SECRET)])
@@ -147,11 +156,21 @@ fn env_mapping_error_exposes_variable_and_reason_without_value() {
 
     let display = error.to_string();
     assert!(display.contains("APP_SECRET"));
+    assert!(display.contains("CONFIG_ENV_INVALID_INTEGER"));
     assert!(display.contains("integer"));
     assert!(!display.contains(SECRET));
     assert!(!format!("{error:?}").contains(SECRET));
     assert!(Error::source(&error).is_none());
     assert!(error.violations().is_none());
+
+    match error {
+        ConfigError::EnvMapping { variable, code } => {
+            assert_eq!(variable, "APP_SECRET");
+            assert_eq!(code.as_str(), "CONFIG_ENV_INVALID_INTEGER");
+            assert!(code.message().contains("integer"));
+        }
+        other => panic!("期望 EnvMapping 错误，实际为 {other:?}"),
+    }
 }
 
 #[test]
@@ -189,11 +208,27 @@ fn deserialize_error_exposes_serde_source() {
 #[test]
 fn errors_are_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_coded<T: rustex_core::CodedError>() {}
 
     assert_send_sync::<ConfigError>();
     assert_send_sync::<rustex_core::ConfigViolation>();
     assert_send_sync::<ConfigSchema>();
     assert_send_sync::<ConfigLoader>();
+    assert_coded::<ConfigError>();
+}
+
+#[test]
+fn config_error_codes_are_stable() {
+    use rustex_core::error::ErrorCodeProvider;
+
+    assert_eq!(
+        ConfigError::EmptyEnvPrefix.code().as_str(),
+        "CONFIG_EMPTY_ENV_PREFIX"
+    );
+    assert_eq!(
+        ConfigError::EmptyEnvPrefix.error_code().as_str(),
+        "CONFIG_EMPTY_ENV_PREFIX"
+    );
 }
 
 #[test]

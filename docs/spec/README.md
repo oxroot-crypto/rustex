@@ -17,5 +17,9 @@
 ## 当前状态
 
 首个业务模块 `rustex-core/config`（基于 JSON Schema 的配置基础设施）已落地，
-对应契约见 `docs/spec/rustex-core/config.md`。构建配置、脚手架与版本输出属于
-FSVDD 1.2 节豁免范围；后续业务模块落地时必须同步建立契约与追溯矩阵。
+对应契约见 `docs/spec/rustex-core/config.md`。crate 级 `rustex-core::error`
+模块提供统一错误码与 `ErrorCodeProvider` 基础设施，已建立独立契约
+`docs/spec/rustex-core/error.md`，其错误码格式与稳定性按强制项执行。
+
+构建配置、脚手架与版本输出属于 FSVDD 1.2 节豁免范围；后续业务模块落地时
+必须同步建立契约与追溯矩阵。

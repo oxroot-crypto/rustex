@@ -111,8 +111,9 @@ impl ConfigSchema {
     /// 读取并编译成功的 [`ConfigSchema`]。
     ///
     /// # Errors
-    /// 文件读取失败时返回 [`ConfigError::ReadFile`]；解析失败时返回
-    /// [`ConfigError::ParseFile`]；schema 无效时返回 [`ConfigError::InvalidSchema`]。
+    /// 文件读取失败时返回 [`ConfigError::ReadFile`]；文件超过 8 MiB 时返回
+    /// [`ConfigError::FileTooLarge`]；解析失败时返回 [`ConfigError::ParseFile`]；
+    /// schema 无效时返回 [`ConfigError::InvalidSchema`]。
     ///
     /// # Examples
     /// ```no_run
@@ -131,6 +132,9 @@ impl ConfigSchema {
     /// 返回原始 schema 文档。
     ///
     /// 可用于导出 schema 供编辑器补全、文档生成或外部工具复用。
+    ///
+    /// # Returns
+    /// 构造时传入或由 `schemars` 生成、且已成功编译的 schema 文档引用。
     pub fn document(&self) -> &Value {
         &self.document
     }
@@ -185,25 +189,40 @@ impl ConfigSchema {
 /// `additionalProperties` 是对象级关键字，校验器给出的实例路径是对象本身；
 /// 契约要求实例路径指向具体额外字段，因此这里按字段展开为多条违规。
 fn violations_for_error(error: jsonschema::ValidationError<'_>) -> Vec<ConfigViolation> {
+    let instance_path = error.instance_path().as_str();
     let schema_path = error.schema_path().as_str();
     let message = error.to_string();
     match error.kind() {
-        ValidationErrorKind::AdditionalProperties { unexpected } => unexpected
-            .iter()
-            .map(|property| {
-                ConfigViolation::new(
-                    append_pointer_segment(error.instance_path().as_str(), property),
-                    schema_path,
-                    message.clone(),
-                )
-            })
-            .collect(),
-        _ => vec![ConfigViolation::new(
-            error.instance_path().as_str(),
-            schema_path,
-            message,
-        )],
+        ValidationErrorKind::AdditionalProperties { unexpected } => {
+            additional_property_violations(instance_path, schema_path, &message, unexpected)
+        }
+        _ => vec![ConfigViolation::new(instance_path, schema_path, message)],
     }
+}
+
+/// 将 `additionalProperties` 的额外字段展开为逐字段违规。
+///
+/// `unexpected` 为空时回退为对象级违规，避免校验器行为变化导致错误被静默丢弃。
+fn additional_property_violations(
+    instance_path: &str,
+    schema_path: &str,
+    message: &str,
+    unexpected: &[String],
+) -> Vec<ConfigViolation> {
+    if unexpected.is_empty() {
+        return vec![ConfigViolation::new(instance_path, schema_path, message)];
+    }
+
+    unexpected
+        .iter()
+        .map(|property| {
+            ConfigViolation::new(
+                append_pointer_segment(instance_path, property),
+                schema_path,
+                message,
+            )
+        })
+        .collect()
 }
 
 /// 按 RFC 6901 追加一个 JSON Pointer 路径段。
@@ -222,173 +241,5 @@ fn append_pointer_segment(base: &str, segment: &str) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
-    use schemars::JsonSchema;
-    use serde::Deserialize;
-    use serde_json::json;
-
-    use super::*;
-
-    const SCHEMA_FIXTURE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/config_schema.json"
-    );
-
-    #[derive(Debug, Deserialize, JsonSchema)]
-    #[allow(dead_code)]
-    struct DerivedConfig {
-        name: String,
-        port: u16,
-    }
-
-    #[test]
-    fn invalid_schema_is_rejected() {
-        let error = ConfigSchema::from_json_schema(json!({ "type": 42 }))
-            .expect_err("schema type must be a string or array");
-
-        assert!(matches!(error, ConfigError::InvalidSchema { .. }));
-    }
-
-    #[test]
-    fn invalid_schema_error_contains_detail() {
-        let error =
-            ConfigSchema::from_json_schema(json!({ "type": 42 })).expect_err("invalid schema");
-
-        match error {
-            ConfigError::InvalidSchema { detail } => assert!(!detail.is_empty()),
-            other => panic!("unexpected error: {other}"),
-        }
-    }
-
-    #[test]
-    fn for_type_generates_valid_schema() {
-        let schema = ConfigSchema::for_type::<DerivedConfig>().expect("generated schema");
-
-        assert!(
-            schema
-                .validate(&json!({ "name": "rustex", "port": 8080 }))
-                .is_ok()
-        );
-        assert!(
-            schema
-                .validate(&json!({ "name": "rustex", "port": "bad" }))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn for_type_generates_draft_2020_12_schema() {
-        let schema = ConfigSchema::for_type::<DerivedConfig>().expect("generated schema");
-
-        let draft = schema
-            .document()
-            .get("$schema")
-            .and_then(Value::as_str)
-            .expect("draft marker");
-        assert!(draft.contains("2020-12"), "unexpected draft: {draft}");
-    }
-
-    #[test]
-    fn remote_ref_schema_is_rejected_offline() {
-        let error = ConfigSchema::from_json_schema(json!({
-            "$ref": "https://example.com/remote-schema.json"
-        }))
-        .expect_err("remote references must not be resolved");
-
-        assert!(matches!(error, ConfigError::InvalidSchema { .. }));
-    }
-
-    #[test]
-    fn validation_violation_contains_json_pointers() {
-        let schema = ConfigSchema::from_json_schema(json!({
-            "type": "object",
-            "properties": {
-                "port": { "type": "integer", "maximum": 65535 }
-            }
-        }))
-        .expect("valid schema");
-
-        let violations = schema
-            .validate(&json!({ "port": 70000 }))
-            .expect_err("port exceeds maximum");
-
-        assert_eq!(violations.len(), 1);
-        assert_eq!(violations[0].instance_path(), "/port");
-        assert!(violations[0].schema_path().contains("/maximum"));
-        assert!(!violations[0].message().is_empty());
-    }
-
-    #[test]
-    fn all_validation_violations_are_collected() {
-        let schema = ConfigSchema::from_json_schema(json!({
-            "type": "object",
-            "required": ["name", "port"],
-            "properties": {
-                "name": { "type": "string" },
-                "port": { "type": "integer" }
-            }
-        }))
-        .expect("valid schema");
-
-        let violations = schema
-            .validate(&json!({ "name": 1, "port": "bad" }))
-            .expect_err("both fields are invalid");
-
-        assert!(violations.len() >= 2);
-        assert!(
-            violations
-                .iter()
-                .any(|item| item.instance_path() == "/name")
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|item| item.instance_path() == "/port")
-        );
-    }
-
-    #[test]
-    fn schema_from_json_file_is_loaded() {
-        let schema = ConfigSchema::from_json_file(SCHEMA_FIXTURE).expect("schema fixture");
-
-        assert!(schema.validate(&json!({ "name": "rustex" })).is_ok());
-        assert!(schema.validate(&json!({})).is_err());
-    }
-
-    #[test]
-    fn schema_from_missing_file_reports_read_error() {
-        let missing = format!("{SCHEMA_FIXTURE}.missing");
-        let error = ConfigSchema::from_json_file(missing).expect_err("missing schema file");
-
-        assert!(matches!(error, ConfigError::ReadFile { .. }));
-    }
-
-    #[test]
-    fn additional_properties_violations_point_to_each_extra_field() {
-        let schema = ConfigSchema::from_json_schema(json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": { "known": { "type": "integer" } }
-        }))
-        .expect("valid schema");
-
-        let violations = schema
-            .validate(&json!({ "known": 1, "a/b": 2, "a~b": 3 }))
-            .expect_err("extra properties");
-
-        let paths = violations
-            .iter()
-            .map(|item| item.instance_path())
-            .collect::<Vec<_>>();
-        assert!(paths.contains(&"/a~1b"), "unexpected paths: {paths:?}");
-        assert!(paths.contains(&"/a~0b"), "unexpected paths: {paths:?}");
-    }
-
-    #[test]
-    fn schema_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-
-        assert_send_sync::<ConfigSchema>();
-    }
-}
+#[path = "tests/schema_tests.rs"]
+mod tests;

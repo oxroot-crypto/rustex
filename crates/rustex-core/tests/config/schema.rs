@@ -1,8 +1,7 @@
 //! JSON Schema 构造、编译与校验的端到端测试。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod support;
 
 use std::collections::HashMap;
 
@@ -10,10 +9,12 @@ use rustex_core::config::{ConfigError, ConfigLoader, ConfigSchema};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use support::TempFile;
+
+use crate::support::TempFile;
 
 #[derive(Debug, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
+// 字段仅用于生成 schema，测试不直接读取。
 #[allow(dead_code)]
 struct DerivedSchema {
     log_level: String,
@@ -35,6 +36,7 @@ struct ModeConfig {
 
 #[derive(Debug, JsonSchema)]
 struct MapConfig {
+    // 字段仅用于生成 schema，测试不直接读取。
     #[allow(dead_code)]
     limits: HashMap<String, u16>,
 }

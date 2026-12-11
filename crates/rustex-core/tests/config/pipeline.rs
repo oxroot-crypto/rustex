@@ -1,14 +1,14 @@
 //! 配置加载的端到端流水线测试：schema → 文件 → 内联层 → 环境变量 → 合并 → 校验 → 反序列化。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod support;
 
 use rustex_core::config::{ConfigError, ConfigLoader, ConfigSchema};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use support::{E2eConfig, E2eFeatures, E2eServer, TempFile};
+
+use crate::support::{E2eConfig, E2eFeatures, E2eServer, TempFile};
 
 const BASE_JSON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/e2e/base.json");
 const OVERLAY_TOML: &str = concat!(
@@ -64,7 +64,7 @@ fn full_pipeline_from_files_inline_env_to_typed_config() {
                 port: 8100,
             },
             description: Some("基础配置 🚀".to_owned()),
-            features: E2eFeatures { beta: true },
+            features: E2eFeatures { beta_enabled: true },
         }
     );
 }

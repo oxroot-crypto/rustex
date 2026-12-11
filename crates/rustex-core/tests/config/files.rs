@@ -1,8 +1,7 @@
 //! 配置文件层的端到端测试：格式识别、JSON/TOML 解析、边界与文件系统错误。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod support;
 
 use std::path::Path;
 
@@ -10,7 +9,8 @@ use rustex_core::config::{ConfigError, ConfigFormat, ConfigLoader, ConfigSchema}
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use support::{TempDir, TempFile};
+
+use crate::support::{TempDir, TempFile};
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
 struct NameConfig {
@@ -45,7 +45,8 @@ struct InventoryServer {
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
 struct Tls {
-    enabled: bool,
+    #[serde(rename = "enabled")]
+    is_enabled: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
@@ -148,7 +149,7 @@ fn toml_array_of_tables_and_nested_tables_convert() {
             ],
             server: InventoryServer {
                 host: "localhost".to_owned(),
-                tls: Tls { enabled: true },
+                tls: Tls { is_enabled: true },
             },
         }
     );
@@ -237,7 +238,9 @@ fn invalid_utf8_file_reports_read_error() {
 
 #[test]
 fn missing_file_reports_read_error() {
-    let path = std::env::temp_dir().join("rustex-e2e-missing-config.json");
+    let file = TempFile::new("json", "");
+    let path = file.path().to_path_buf();
+    drop(file);
 
     let error = ConfigLoader::new(open_schema())
         .file(&path)

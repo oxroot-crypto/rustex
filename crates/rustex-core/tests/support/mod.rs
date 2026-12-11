@@ -1,8 +1,9 @@
-//! 配置端到端测试的共享设施：临时文件、临时目录与典型配置类型。
+//! 端到端测试的共享设施：临时文件、临时目录、典型配置类型与可复用测试模型。
 //!
 //! 每个集成测试文件都是独立 crate，本模块会被分别编译；因此允许部分测试只使用其中
 //! 一部分设施，避免为未使用的共享代码产生告警。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{
@@ -13,11 +14,32 @@ use std::{
 
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use rustex_core::config::ConfigError;
+use rustex_core::config::{ConfigError, ConfigSchema};
+
+pub(crate) mod nested;
+pub(crate) mod nested_deep;
+pub(crate) mod random;
 
 /// 临时路径序号，保证同一测试进程内文件名唯一。
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// 构造一个声明 `properties` 的 object schema。
+pub(crate) fn properties_schema(properties: Value) -> ConfigSchema {
+    ConfigSchema::from_json_schema(json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": properties
+    }))
+    .expect("应能编译 properties schema")
+}
+
+/// 构造一个允许任意属性的开放 object schema。
+pub(crate) fn open_schema() -> ConfigSchema {
+    ConfigSchema::from_json_schema(json!({})).expect("应能编译开放 schema")
+}
 
 fn unique_path(file_name: &str) -> PathBuf {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -112,22 +134,44 @@ pub(crate) struct E2eServer {
 #[derive(Debug, Default, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct E2eFeatures {
-    pub(crate) beta: bool,
+    #[serde(rename = "beta")]
+    pub(crate) beta_enabled: bool,
 }
 
-/// 断言错误是环境变量映射错误，并检查变量名与原因片段。
+/// 断言错误是环境变量映射错误，并检查变量名、错误码形态与原因片段。
 pub(crate) fn assert_env_mapping_error(
     error: ConfigError,
     expected_variable: &str,
-    reason_fragment: &str,
+    message_fragment: &str,
 ) {
     match error {
-        ConfigError::EnvMapping { variable, reason } => {
+        ConfigError::EnvMapping { variable, code } => {
             assert_eq!(variable, expected_variable);
             assert!(
-                reason.contains(reason_fragment),
-                "原因未包含 {reason_fragment:?}：{reason}"
+                code.as_str().starts_with("CONFIG_ENV_"),
+                "unexpected code: {}",
+                code.as_str()
             );
+            let message = code.to_string();
+            assert!(
+                message.contains(message_fragment),
+                "消息未包含 {message_fragment:?}：{message}"
+            );
+        }
+        other => panic!("期望 EnvMapping 错误，实际为 {other:?}"),
+    }
+}
+
+/// 断言环境变量映射错误使用精确的稳定错误码。
+pub(crate) fn assert_env_mapping_code(
+    error: ConfigError,
+    expected_variable: &str,
+    expected_code: &str,
+) {
+    match error {
+        ConfigError::EnvMapping { variable, code } => {
+            assert_eq!(variable, expected_variable);
+            assert_eq!(code.as_str(), expected_code);
         }
         other => panic!("期望 EnvMapping 错误，实际为 {other:?}"),
     }

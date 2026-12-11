@@ -1,6 +1,7 @@
 //! 分层配置加载器。
 
 #[cfg(test)]
+#[path = "tests/loader_tests.rs"]
 mod tests;
 
 use std::path::PathBuf;
@@ -63,6 +64,18 @@ impl ConfigLoader {
     ///
     /// # Returns
     /// 不含任何配置层的加载器；直接加载时会对空对象执行校验。
+    ///
+    /// # Examples
+    /// ```
+    /// # use rustex_core::config::{ConfigLoader, ConfigSchema};
+    /// # use serde_json::json;
+    /// # fn main() -> Result<(), rustex_core::config::ConfigError> {
+    /// let schema = ConfigSchema::from_json_schema(json!({ "type": "object" }))?;
+    /// let loader = ConfigLoader::new(schema);
+    /// assert!(format!("{loader:?}").contains("ConfigLoader"));
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn new(schema: ConfigSchema) -> Self {
         Self {
@@ -77,7 +90,7 @@ impl ConfigLoader {
     /// * `value` - 该层的 JSON 值；通常为对象。
     ///
     /// # Returns
-    /// 追加该层后的加载器。
+    /// 追加该层后的加载器。值由加载器按所有权保存，加载时直接使用，不再克隆。
     ///
     /// # Examples
     /// ```
@@ -145,6 +158,9 @@ impl ConfigLoader {
     ///
     /// # Returns
     /// 追加环境层后的加载器。
+    ///
+    /// 空前缀不会在本方法报错，而是在 [`load`](Self::load) /
+    /// [`load_value`](Self::load_value) 时返回 [`ConfigError::EmptyEnvPrefix`]。
     ///
     /// # Examples
     /// ```
@@ -223,8 +239,9 @@ impl ConfigLoader {
     /// 通过 schema 校验的合并结果。
     ///
     /// # Errors
-    /// - 文件读取/解析失败：见 [`ConfigError::ReadFile`]、[`ConfigError::ParseFile`]、
-    ///   [`ConfigError::UnsupportedFormat`]。
+    /// - 文件读取/解析失败：见 [`ConfigError::ReadFile`]、[`ConfigError::FileTooLarge`]、
+    ///   [`ConfigError::ParseFile`]、[`ConfigError::UnsupportedFormat`]。
+    /// - 配置层嵌套过深：见 [`ConfigError::MergeDepthExceeded`]。
     /// - 环境变量映射失败：见 [`ConfigError::EnvMapping`]、[`ConfigError::EmptyEnvPrefix`]。
     /// - 合并结果未通过校验：见 [`ConfigError::Validation`]。
     ///
@@ -246,12 +263,13 @@ impl ConfigLoader {
     /// # }
     /// ```
     pub fn load_value(self) -> Result<Value, ConfigError> {
+        let Self { schema, sources } = self;
         let mut merged = Value::Object(Map::new());
-        for source in self.sources {
-            let layer = source.load(&self.schema)?;
-            merge::merge_into(&mut merged, layer);
+        for source in sources {
+            let layer = source.into_layer(&schema)?;
+            merge::merge_into(&mut merged, layer)?;
         }
-        self.schema
+        schema
             .validate(&merged)
             .map_err(|violations| ConfigError::Validation { violations })?;
         Ok(merged)
@@ -295,11 +313,11 @@ impl ConfigLoader {
 }
 
 impl Source {
-    fn load(&self, schema: &ConfigSchema) -> Result<Value, ConfigError> {
+    fn into_layer(self, schema: &ConfigSchema) -> Result<Value, ConfigError> {
         match self {
-            Self::Layer(value) => Ok(value.clone()),
-            Self::File(path) => file::load_file(path),
-            Self::Env { prefix, vars } => env::build_layer(schema.document(), prefix, vars),
+            Self::Layer(value) => Ok(value),
+            Self::File(path) => file::load_file(&path),
+            Self::Env { prefix, vars } => env::build_layer(schema.document(), &prefix, &vars),
         }
     }
 }

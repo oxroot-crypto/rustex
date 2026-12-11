@@ -92,7 +92,8 @@ use rustex_core::config::{ConfigError, ConfigFormat, ConfigLoader, ConfigSchema,
 - **对象深度合并**：嵌套对象递归合并，数组和标量整体替换。
 - **校验时机统一**：所有层合并完成后才校验，必填字段可以分散在不同层。
 - **错误结构化**：所有可预期失败返回 `ConfigError`，不静默忽略。
-- **环境变量防泄漏**：`EnvMapping` 错误只包含变量名与原因，不包含原始值。
+- **输入规模受限**：单个配置文件上限 8 MiB，输入嵌套深度上限 128 层，超限返回结构化错误。
+- **环境变量防泄漏**：`EnvMapping` 错误只包含变量名、稳定错误码与原因，不包含原始值。
 - **可并发使用**：`ConfigSchema` 与 `ConfigLoader` 均为 `Send + Sync`。
 
 ### 1.4 不负责的能力
@@ -233,7 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | 层类型 | 构造方法 | 读取时机 |
 | :--- | :--- | :--- |
-| 内联 JSON 值 | `layer(value)` | 调用 `layer` 时传入，`load` 时克隆 |
+| 内联 JSON 值 | `layer(value)` | 调用 `layer` 时传入，加载时直接使用（不再克隆） |
 | JSON/TOML 文件 | `file(path)` | `load` / `load_value` 时读取 |
 | 环境变量 | `env(prefix, vars)` | 调用 `env` 时冻结输入，`load` 时映射 |
 | 进程环境变量 | `env_from_process(prefix)` | 调用时快照，`load` 时映射 |
@@ -510,6 +511,7 @@ pub fn from_json_file(path: impl AsRef<Path>) -> Result<Self, ConfigError>
 | 场景 | 错误 |
 | :--- | :--- |
 | 文件不存在、无权限、不是 UTF-8 | `ConfigError::ReadFile { path, source }` |
+| 文件超过 8 MiB | `ConfigError::FileTooLarge { path, max_bytes, actual_bytes }` |
 | 文件内容不是合法 JSON | `ConfigError::ParseFile { path, format: Json, source }` |
 | JSON 合法但不是有效 schema | `ConfigError::InvalidSchema { detail }` |
 
@@ -670,7 +672,7 @@ pub fn layer(self, value: serde_json::Value) -> Self
 
 **注意**
 
-- 输入值在 `load` 时被克隆，不会原地修改调用方的值。
+- 输入值按所有权保存在加载器中，加载时直接使用；不会原地修改调用方的值。
 - 层顺序决定优先级：后加入的层覆盖先加入的层。
 - 如果 `value` 不是对象，会整体替换当前根值；后续对象层可再替换为对象。
 - 常用于 YAML/INI 等外部格式解析后的注入。
@@ -757,7 +759,7 @@ where
 - 每个环境变量只映射到一个路径。
 - 同一环境变量层内，同一路径重复映射或父子路径同时赋值会被拒绝。
 - 不同 `.env()` 层之间不视为冲突，按层顺序覆盖（后加入的层优先）。
-- 错误信息只包含变量名与原因，不包含变量原始值。
+- 错误信息只包含变量名、稳定错误码与原因，不包含变量原始值。
 - 路径展开规则见[第 6 节](#6-环境变量映射规则)。
 
 **示例**
@@ -821,9 +823,11 @@ pub fn load_value(self) -> Result<serde_json::Value, ConfigError>
 | :--- | :--- |
 | 文件扩展名不支持 | `ConfigError::UnsupportedFormat { path }` |
 | 文件读取失败 | `ConfigError::ReadFile { path, source }` |
+| 文件超过 8 MiB | `ConfigError::FileTooLarge { path, max_bytes, actual_bytes }` |
+| 输入嵌套深度超过 128 层 | `ConfigError::MergeDepthExceeded { depth, max }` |
 | JSON/TOML 解析失败 | `ConfigError::ParseFile { path, format, source }` |
 | 环境变量前缀为空 | `ConfigError::EmptyEnvPrefix` |
-| 环境变量映射/冲突/类型转换失败 | `ConfigError::EnvMapping { variable, reason }` |
+| 环境变量映射/冲突/类型转换失败 | `ConfigError::EnvMapping { variable, code }` |
 | 合并结果未通过 schema 校验 | `ConfigError::Validation { violations }` |
 
 **语义**
@@ -968,19 +972,33 @@ pub enum ConfigError {
     InvalidSchema { detail: String },
     ReadFile { path: PathBuf, source: std::io::Error },
     UnsupportedFormat { path: PathBuf },
+    FileTooLarge {
+        path: PathBuf,
+        max_bytes: u64,
+        actual_bytes: u64,
+    },
+    MergeDepthExceeded { depth: usize, max: usize },
     ParseFile {
         path: PathBuf,
         format: ConfigFormat,
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
     Validation { violations: Vec<ConfigViolation> },
-    EnvMapping { variable: String, reason: String },
+    EnvMapping { variable: String, code: EnvErrorCode },
     EmptyEnvPrefix,
     Deserialize { source: serde_json::Error },
 }
 ```
 
 配置基础设施的统一错误类型。所有可预期失败均以本类型返回。
+
+`EnvMapping` 的 `code` 为 `EnvErrorCode`（结构化具体原因），其 `as_str()` 返回稳定代码，`message()` 返回中文原因；`ConfigError::code()` 返回类别枚举 `ConfigErrorCode`。
+
+> 迁移提示：`EnvMapping` 的 `reason: String` 已改为 `code: EnvErrorCode`；需要原始原因文本时使用 `code.message()`，需要稳定代码时使用 `code.as_str()`。该变更为破坏性变更；`0.1.0` 尚未发布，无弃用版本，后续发布时按 `0.1.0` 的迁移指引处理。
+
+`EnvErrorCode` 的完整 30 项稳定码表见
+[`docs/spec/rustex-core/config.md` 的 2.1 节](../../spec/rustex-core/config.md#21-稳定错误码分类fc-err-009)；
+下表仅列常用示例，契约是完整列表的唯一真实来源。
 
 ### 变体说明
 
@@ -989,11 +1007,73 @@ pub enum ConfigError {
 | `InvalidSchema` | JSON Schema 无法编译，或引用离线不可解析资源 | `detail` | 无 |
 | `ReadFile` | 文件读取失败、不是 UTF-8、路径是目录等 | `path`、`source` | `io::Error` |
 | `UnsupportedFormat` | 扩展名不是 `.json` / `.toml` | `path` | 无 |
+| `FileTooLarge` | 配置文件超过 8 MiB | `path`、`max_bytes`、`actual_bytes` | 无 |
+| `MergeDepthExceeded` | 配置层输入嵌套深度超过 128 | `depth`、`max` | 无 |
 | `ParseFile` | JSON/TOML 解析失败，或 TOML 无法无损转 JSON | `path`、`format`、`source` | 底层解析/转换错误 |
 | `Validation` | 合并结果未通过 schema 校验 | `violations` | 无 |
-| `EnvMapping` | 环境变量路径/类型转换/冲突失败 | `variable`、`reason` | 无 |
+| `EnvMapping` | 环境变量路径/类型转换/冲突失败 | `variable`、`code` | 无 |
 | `EmptyEnvPrefix` | `env` / `env_from_process` 传入空前缀 | — | 无 |
 | `Deserialize` | 已通过校验但无法反序列化为目标类型 | `source` | `serde_json::Error` |
+
+### 错误码（ErrorCode）
+
+错误处理统一使用稳定错误码，禁止在业务路径中拼接裸字符串再抛出：
+
+- `rustex_core::error::ErrorCode`：跨模块统一的错误码 newtype。
+- `rustex_core::error::ErrorCodeProvider`：错误类型实现该 trait 后，可通过 `error_code()` 获取统一错误码。
+- `ConfigErrorCode`：`ConfigError` 的类别代码，由 `ConfigError::code()` 返回。
+- `EnvErrorCode`：`EnvMapping` 的具体原因代码，由 `EnvErrorCode::as_str()` 返回稳定代码，`message()` 返回中文原因。
+
+`EnvErrorCode` 的公开接口：
+
+```rust
+pub fn as_str(&self) -> &'static str
+pub fn message(&self) -> String
+```
+
+`EnvErrorCode` 还实现了 `ErrorCodeProvider`，可通过 `error_code()` 获取统一 `ErrorCode`。
+
+```rust
+pub const fn code(&self) -> ConfigErrorCode
+pub fn error_code(&self) -> rustex_core::error::ErrorCode // ErrorCodeProvider
+```
+
+| 错误类别 | `ConfigErrorCode` | 字符串代码 |
+| :--- | :--- | :--- |
+| schema 无效 | `InvalidSchema` | `CONFIG_INVALID_SCHEMA` |
+| 文件读取失败 | `ReadFile` | `CONFIG_READ_FILE` |
+| 扩展名不支持 | `UnsupportedFormat` | `CONFIG_UNSUPPORTED_FORMAT` |
+| 文件超过 8 MiB | `FileTooLarge` | `CONFIG_FILE_TOO_LARGE` |
+| 输入嵌套深度超过 128 层 | `MergeDepthExceeded` | `CONFIG_MERGE_DEPTH_EXCEEDED` |
+| 文件解析失败 | `ParseFile` | `CONFIG_PARSE_FILE` |
+| 校验失败 | `Validation` | `CONFIG_VALIDATION` |
+| 环境变量映射失败 | `EnvMapping` | `CONFIG_ENV_MAPPING` |
+| 环境变量前缀为空 | `EmptyEnvPrefix` | `CONFIG_EMPTY_ENV_PREFIX` |
+| 反序列化失败 | `Deserialize` | `CONFIG_DESERIALIZE` |
+
+`EnvMapping` 的 `EnvErrorCode` 进一步区分具体原因。下表仅列常用示例；完整 30 项见[契约 2.1 节](../../spec/rustex-core/config.md#21-稳定错误码分类fc-err-009)：
+
+| 原因 | 字符串代码 |
+| :--- | :--- |
+| 去掉前缀后变量名为空 | `CONFIG_ENV_EMPTY_KEY` |
+| 路径段为空 | `CONFIG_ENV_EMPTY_SEGMENT` |
+| 路径段数超限 | `CONFIG_ENV_PATH_TOO_DEEP` |
+| 未知属性 | `CONFIG_ENV_UNKNOWN_KEY` |
+| 属性名歧义 | `CONFIG_ENV_AMBIGUOUS_KEY` |
+| 路径重叠 | `CONFIG_ENV_PATH_CONFLICT` |
+| 整数转换失败 | `CONFIG_ENV_INVALID_INTEGER` |
+| 布尔转换失败 | `CONFIG_ENV_INVALID_BOOLEAN` |
+| JSON 数字转换失败 | `CONFIG_ENV_INVALID_NUMBER` |
+| 容器转换失败 | `CONFIG_ENV_INVALID_CONTAINER` |
+
+```rust
+use rustex_core::config::ConfigError;
+use rustex_core::error::ErrorCodeProvider;
+
+let error = ConfigError::EmptyEnvPrefix;
+assert_eq!(error.code().as_str(), "CONFIG_EMPTY_ENV_PREFIX");
+assert_eq!(error.error_code().as_str(), "CONFIG_EMPTY_ENV_PREFIX");
+```
 
 ### `ConfigError::violations`
 
@@ -1024,8 +1104,8 @@ match result {
             eprintln!("{violation}");
         }
     }
-    Err(ConfigError::EnvMapping { variable, reason }) => {
-        eprintln!("环境变量 {variable} 映射失败：{reason}");
+    Err(ConfigError::EnvMapping { variable, code }) => {
+        eprintln!("环境变量 {variable} 映射失败：{code}");
     }
     Err(other) => eprintln!("配置加载失败：{other}"),
 }
@@ -1033,10 +1113,10 @@ match result {
 
 ### 错误信息与防泄漏
 
-- `EnvMapping` 的消息只包含变量名与原因，不包含变量原始值。
+- `EnvMapping` 的消息只包含变量名、稳定错误码与原因，不包含变量原始值。
 - `ConfigError` 的 `Debug` 输出同样不会包含环境变量原始值。
 - `Validation` 的消息来自 JSON Schema 校验器，可能包含实例值；不要把敏感值直接放进会产生校验错误的字段，或在上层做脱敏。
-- `ReadFile` / `ParseFile` / `Deserialize` 保留底层根因，可用 `source()` 链式追踪。
+- `ReadFile` / `ParseFile` 的 `Display` 包含根因摘要；所有含 `source` 的错误均可通过 `source()` 链式追踪。
 
 ### 错误匹配示例
 
@@ -1060,8 +1140,8 @@ fn describe(error: &ConfigError) -> String {
         ConfigError::Validation { violations } => {
             format!("校验失败，共 {} 项", violations.len())
         }
-        ConfigError::EnvMapping { variable, reason } => {
-            format!("环境变量 {variable}：{reason}")
+        ConfigError::EnvMapping { variable, code } => {
+            format!("环境变量 {variable}：{code}")
         }
         other => other.to_string(),
     }
@@ -1211,6 +1291,7 @@ APP_SERVER__PORT=8080
 
 - 使用 `__`（两个下划线）表示层级。
 - 单个 `_` 属于属性名的一部分。
+- 路径段数上限为 64；超过上限返回 `EnvMapping`（整层不产生部分结果）。
 - 分割后任何一段为空都会报错：
 
 ```text
@@ -1248,6 +1329,9 @@ APP_                 # 去掉前缀后为空 → EnvMapping
 | `additionalProperties: { ... }` | 允许，并按该子 schema 继续解析路径与类型 |
 | `additionalProperties: false` | 拒绝 |
 | 无 `properties`，无 `additionalProperties` | 允许任意键（`type: object` 视为开放对象） |
+
+环境变量路径映射只读取 `properties`、`additionalProperties` 与同文档本地 `$ref`；
+`patternProperties`、`if`/`then`/`else` 等关键字不参与展开（见 [11.3](#113-明确限制)）。
 
 ### 6.5 本地 `$ref`
 
@@ -1378,7 +1462,7 @@ let loader = ConfigLoader::new(schema).env_from_process("APP_");
 | `number` | trim 后合法 JSON 数字，支持指数、负数、`-0` | `"1e2"` | `100.0` |
 | `array` | trim 后 JSON 数组文本 | `'[1,2]'` | `[1,2]` |
 | `object` | trim 后 JSON 对象文本 | `'{"a":1}'` | `{"a":1}` |
-| `null` | 仅字面量 `null` | `"null"` | `null` |
+| `null` | trim 后仅字面量 `null` | `" null "` | `null` |
 
 ### 7.2 整数边界
 
@@ -1414,6 +1498,7 @@ schema：
 | :--- | :--- |
 | `"30"` | `30` |
 | `"null"` | `null` |
+| `" null "` | `null`（前后空白忽略） |
 
 ### 7.5 可空 `anyOf` / `oneOf`
 
@@ -1499,7 +1584,7 @@ APP_TAGS=["1","2"]
 
 | Rust / schema 形态 | 环境变量路径 | 说明 |
 | :--- | :--- | :--- |
-| 嵌套结构体 `Outer { inner: Inner }` | `APP_OUTER__INNER__FIELD` | 支持任意深度 |
+| 嵌套结构体 `Outer { inner: Inner }` | `APP_OUTER__INNER__FIELD` | 支持最多 64 层路径（超限返回 `EnvMapping`） |
 | 深层 `$ref` 链 | 同上 | 自动解析 `$defs` |
 | 根 schema 是本地 `$ref` | 同上 | 支持 |
 | 根配置是 `Option<T>` | 同上 | 单非 null 分支展开 |
@@ -1700,7 +1785,7 @@ APP_ROOT__CHILD__VALUE=2
 APP_ROOT__CHILD__CHILD__VALUE=3
 ```
 
-有限深度路径受支持；数组属性仍应整体注入 JSON 文本。
+路径深度上限为 64 层；数组属性仍应整体注入 JSON 文本。
 
 ### 8.8 嵌套验证错误路径
 
@@ -1926,7 +2011,7 @@ assert!(root.to_string().starts_with("<root>:"));
 ### 10.5 错误处理建议
 
 1. **启动阶段**：配置错误应直接终止启动并打印 `Display` 与 `source()` 链。
-2. **不要把 `EnvMapping` 的 `reason` 丢弃**：它包含变量名与具体原因。
+2. **不要把 `EnvMapping` 的 `code` 丢弃**：`code.as_str()` 是稳定错误码，`code.message()` 包含具体原因。
 3. **校验失败**：遍历 `violations`，按 `instance_path` 输出字段级错误。
 4. **反序列化失败**：检查 schema 与 Rust 类型是否一致，查看 serde 根因。
 5. **敏感信息**：`Validation` 消息可能包含实例值，记录日志前做脱敏。
@@ -1940,7 +2025,7 @@ assert!(root.to_string().starts_with("<root>:"));
 - **离线**：schema 编译与校验不访问网络。
 - **无 `unsafe`**：工作区 `unsafe_code = deny`。
 - **无全局可变状态**：加载器与 schema 不依赖全局状态。
-- **环境变量错误不泄漏原值**：`EnvMapping` 的 `Display` / `Debug` 只含变量名与原因。
+- **环境变量错误不泄漏原值**：`EnvMapping` 的 `Display` / `Debug` 只含变量名、错误码与原因。
 - **外部输入边界**：文件、环境变量、内联值都经过 schema 校验后才反序列化。
 - **资源管理**：文件读取使用 `std::fs`，无长期持有句柄。
 
@@ -1960,6 +2045,9 @@ assert!(root.to_string().starts_with("<root>:"));
 | `allOf` env 路径 | 不支持路径展开 | 在上层属性注入 JSON 文本 |
 | 多非 null 分支 `anyOf`/`oneOf` env 路径 | 语义不唯一 | 在上层属性注入 JSON 文本 |
 | 数组下标 env 路径 | 不支持 `ITEMS__0__X` | 在数组属性注入 JSON 文本 |
+| 环境变量路径深度 | 最多 64 段，超限返回 `EnvMapping` | 减少层级或在上层属性注入 JSON 文本 |
+| `patternProperties` / `if`/`then`/`else` | 不参与环境变量路径展开 | 在上层属性注入 JSON 文本 |
+| `format` 断言 | Draft 2020-12/2019-09 默认按注解处理；Draft-07 及更早默认校验 | 需要统一行为时在业务层校验 |
 | YAML | 不解析 | 自行解析后 `layer(value)` |
 | 热更新 | 不支持 | 重新构建加载器/应用层监听 |
 | 隐式删除 | `null` 是值，不删除键 | 显式覆盖或重建层 |
@@ -2283,19 +2371,31 @@ std::fs::write(
 
 ### 14.2 端到端测试套件
 
+入口为 `crates/rustex-core/tests/config.rs`，子模块位于 `crates/rustex-core/tests/config/`；
+后续其它业务模块可按同样结构新增 `tests/<module>.rs` 与 `tests/<module>/`。
+
 | 套件 | 覆盖 |
 | :--- | :--- |
-| `crates/rustex-core/tests/config_e2e_pipeline.rs` | 全链路分层、合并、校验时机、懒加载 |
-| `crates/rustex-core/tests/config_e2e_files.rs` | JSON/TOML、扩展名、日期时间、NaN/∞、文件系统错误 |
-| `crates/rustex-core/tests/config_e2e_env_mapping.rs` | 前缀、路径、`$ref`、`additionalProperties`、冲突、防泄漏 |
-| `crates/rustex-core/tests/config_e2e_env_coercion.rs` | 类型转换、边界、联合类型、可空分支、无 `type` 推断 |
-| `crates/rustex-core/tests/config_e2e_schema.rs` | schema 生成、draft、离线引用、布尔 schema、JSON Pointer |
-| `crates/rustex-core/tests/config_e2e_errors.rs` | 错误 `Display`、`source` 链、`violations()` |
-| `crates/rustex-core/tests/config_e2e_robustness.rs` | 确定性、并发、随机合并性质、Unicode、进程环境 |
-| `crates/rustex-core/tests/config_e2e_nested.rs` | 深层对象/映射/数组、可空对象、flatten、嵌套枚举、深层校验路径 |
-| `crates/rustex-core/tests/config_e2e_nested_deep.rs` | 映射套映射、递归树、深层 flatten、数组套数组、根 `$ref`/根可空 |
+| `tests/config/basic.rs` | 公共 API 基础端到端：TOML + 环境变量 + 类型化加载 |
+| `tests/config/pipeline.rs` | 全链路分层、合并、校验时机、懒加载 |
+| `tests/config/files.rs` | JSON/TOML、扩展名、日期时间、NaN/∞、文件系统错误 |
+| `tests/config/env_mapping.rs` | `$ref`、`additionalProperties`、属性名归一化、未知键 |
+| `tests/config/env_paths.rs` | 前缀、路径段、组合 schema、路径深度上限 |
+| `tests/config/env_conflicts.rs` | 父子冲突、重复路径、防泄漏 |
+| `tests/config/env_coercion.rs` | 标量、联合类型、可空分支、无 `type` 推断 |
+| `tests/config/env_containers.rs` | 数组/对象容器转换、容器内容校验 |
+| `tests/config/schema.rs` | schema 生成、draft、离线引用、布尔 schema、JSON Pointer |
+| `tests/config/nested_env.rs` | 深层环境变量路径、可空嵌套对象、flatten、嵌套枚举 |
+| `tests/config/nested_merge.rs` | 深层对象合并、数组替换、`null`/标量覆盖 |
+| `tests/config/nested_pipeline.rs` | 深层 JSON/TOML/环境变量流水线、深层校验路径 |
+| `tests/config/nested_deep.rs` | 映射套映射、递归树、深层 flatten、数组套数组、根 `$ref`/根可空 |
+| `tests/config/errors.rs` | 错误 `Display`、`source` 链、`violations()` |
+| `tests/config/robustness.rs` | 确定性、并发、随机合并性质、Unicode、进程环境 |
+| `tests/config/properties.rs` | PBT：随机层序列对照参考合并模型、`i64`/`u64` 环境变量整数往返 |
 
 ### 14.3 本地验证命令
+
+工具链由 `rust-toolchain.toml` 固定为 Rust 1.95.0，首次运行由 rustup 自动安装。Windows 若改用 GNU 目标，需确保 MinGW-w64 的 `dlltool` 等 binutils 在 `PATH` 中。
 
 ```bash
 cargo test --workspace --all-targets

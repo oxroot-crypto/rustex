@@ -1,9 +1,11 @@
 //! 环境变量字符串按 schema 声明的 JSON 类型转换。
 //!
 //! 仅含一个非 `null` 分支的可空 `anyOf`/`oneOf` 会按该分支类型转换，
-//! 原文为 `null` 时保留为 JSON `null`。
+//! trim 后原文为 `null` 时保留为 JSON `null`。
 
 use serde_json::{Number, Value};
+
+use crate::config::error::{EnvErrorCode, EnvErrorKind};
 
 use super::{
     MAX_REF_DEPTH, is_null_only_schema, nullable_variant_branches, resolve_ref, type_names,
@@ -13,7 +15,11 @@ use super::{
 ///
 /// `None` 表示 schema 允许任意值：先尝试解析 JSON，失败则保留原文。
 /// 返回的错误只描述期望类型，不回显原始值。
-pub(super) fn coerce(root: &Value, schema: Option<&Value>, raw: &str) -> Result<Value, String> {
+pub(super) fn coerce(
+    root: &Value,
+    schema: Option<&Value>,
+    raw: &str,
+) -> Result<Value, EnvErrorCode> {
     coerce_inner(root, schema, raw, 0)
 }
 
@@ -22,9 +28,11 @@ fn coerce_inner(
     schema: Option<&Value>,
     raw: &str,
     depth: usize,
-) -> Result<Value, String> {
+) -> Result<Value, EnvErrorCode> {
     if depth > MAX_REF_DEPTH {
-        return Err("可空组合 schema 解析层数过深".to_owned());
+        return Err(EnvErrorCode::new(EnvErrorKind::NullableDepthExceeded {
+            max: MAX_REF_DEPTH,
+        }));
     }
     let Some(schema) = schema else {
         return Ok(parse_json_or_string(raw));
@@ -39,13 +47,13 @@ fn coerce_inner(
 }
 
 /// 按 schema 的 `type` 声明进行具体类型转换。
-fn coerce_typed(schema: &Value, raw: &str) -> Result<Value, String> {
+fn coerce_typed(schema: &Value, raw: &str) -> Result<Value, EnvErrorCode> {
     let types = type_names(schema)?;
     if types.is_empty() {
         return Ok(infer_without_type(schema, raw));
     }
 
-    if raw == "null" && types.contains(&"null") {
+    if is_null_literal(raw) && types.contains(&"null") {
         return Ok(Value::Null);
     }
 
@@ -56,10 +64,10 @@ fn coerce_typed(schema: &Value, raw: &str) -> Result<Value, String> {
         .collect::<Vec<_>>();
 
     if non_null.is_empty() {
-        return if raw == "null" {
+        return if is_null_literal(raw) {
             Ok(Value::Null)
         } else {
-            Err("期望 null，仅接受字面量 `null`".to_owned())
+            Err(EnvErrorCode::new(EnvErrorKind::ExpectedNull))
         };
     }
 
@@ -75,10 +83,9 @@ fn coerce_typed(schema: &Value, raw: &str) -> Result<Value, String> {
     if non_null.contains(&"string") {
         Ok(Value::String(raw.to_owned()))
     } else {
-        Err(format!(
-            "期望类型 `{}`，实际值无法解析为其中任一类型",
-            non_null.join("`/`")
-        ))
+        Err(EnvErrorCode::new(EnvErrorKind::UnionMismatch {
+            expected: non_null.join("`/`"),
+        }))
     }
 }
 
@@ -90,7 +97,7 @@ fn coerce_nullable_variant(
     schema: &Value,
     raw: &str,
     depth: usize,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, EnvErrorCode> {
     let Some(branches) = nullable_variant_branches(schema) else {
         return Ok(None);
     };
@@ -106,17 +113,17 @@ fn coerce_nullable_variant(
     }
     match non_null.as_slice() {
         [only] => {
-            if raw == "null" && has_null {
+            if is_null_literal(raw) && has_null {
                 Ok(Some(Value::Null))
             } else {
                 coerce_inner(root, Some(*only), raw, depth + 1).map(Some)
             }
         }
         [] => {
-            if raw == "null" {
+            if is_null_literal(raw) {
                 Ok(Some(Value::Null))
             } else {
-                Err("期望 null，仅接受字面量 `null`".to_owned())
+                Err(EnvErrorCode::new(EnvErrorKind::ExpectedNull))
             }
         }
         _ => Ok(None),
@@ -140,7 +147,8 @@ fn infer_without_type(schema: &Value, raw: &str) -> Value {
     parse_json_or_string(raw)
 }
 
-fn coerce_as(kind: &str, raw: &str) -> Result<Value, String> {
+/// 按非 `null` 类型转换值；`null` 由 [`coerce_typed`] 提前处理，不会传入本函数。
+fn coerce_as(kind: &str, raw: &str) -> Result<Value, EnvErrorCode> {
     match kind {
         "string" => Ok(Value::String(raw.to_owned())),
         "boolean" => coerce_boolean(raw),
@@ -148,29 +156,29 @@ fn coerce_as(kind: &str, raw: &str) -> Result<Value, String> {
         "number" => coerce_number(raw),
         "array" => coerce_container(raw, "array"),
         "object" => coerce_container(raw, "object"),
-        "null" => {
-            if raw == "null" {
-                Ok(Value::Null)
-            } else {
-                Err("期望 null，仅接受字面量 `null`".to_owned())
-            }
-        }
-        other => Err(format!("不支持的 schema 类型 `{other}`")),
+        other => Err(EnvErrorCode::new(EnvErrorKind::UnsupportedSchemaType {
+            kind: other.to_owned(),
+        })),
     }
 }
 
-fn coerce_boolean(raw: &str) -> Result<Value, String> {
+/// `null` 字面量允许前后空白，与 boolean/integer/number 的空白处理保持一致。
+fn is_null_literal(raw: &str) -> bool {
+    raw.trim() == "null"
+}
+
+fn coerce_boolean(raw: &str) -> Result<Value, EnvErrorCode> {
     let value = raw.trim();
     if value.eq_ignore_ascii_case("true") {
         Ok(Value::Bool(true))
     } else if value.eq_ignore_ascii_case("false") {
         Ok(Value::Bool(false))
     } else {
-        Err("期望 boolean，仅接受 true/false（大小写不敏感）".to_owned())
+        Err(EnvErrorCode::new(EnvErrorKind::InvalidBoolean))
     }
 }
 
-fn coerce_integer(raw: &str) -> Result<Value, String> {
+fn coerce_integer(raw: &str) -> Result<Value, EnvErrorCode> {
     let value = raw.trim();
     if let Ok(parsed) = value.parse::<i64>() {
         return Ok(Value::Number(Number::from(parsed)));
@@ -178,20 +186,22 @@ fn coerce_integer(raw: &str) -> Result<Value, String> {
     if let Ok(parsed) = value.parse::<u64>() {
         return Ok(Value::Number(Number::from(parsed)));
     }
-    Err("期望 integer，实际值不是合法十进制整数".to_owned())
+    Err(EnvErrorCode::new(EnvErrorKind::InvalidInteger))
 }
 
-fn coerce_number(raw: &str) -> Result<Value, String> {
+fn coerce_number(raw: &str) -> Result<Value, EnvErrorCode> {
     match serde_json::from_str::<Value>(raw.trim()) {
         Ok(value) if value.is_number() => Ok(value),
-        _ => Err("期望 number，实际值不是合法 JSON 数字".to_owned()),
+        _ => Err(EnvErrorCode::new(EnvErrorKind::InvalidNumber)),
     }
 }
 
-fn coerce_container(raw: &str, kind: &str) -> Result<Value, String> {
+fn coerce_container(raw: &str, kind: &str) -> Result<Value, EnvErrorCode> {
     match serde_json::from_str::<Value>(raw.trim()) {
         Ok(value) if value_has_type(&value, kind) => Ok(value),
-        _ => Err(format!("期望 {kind}，实际值不是合法 JSON {kind}")),
+        _ => Err(EnvErrorCode::new(EnvErrorKind::InvalidContainer {
+            kind: kind.to_owned(),
+        })),
     }
 }
 

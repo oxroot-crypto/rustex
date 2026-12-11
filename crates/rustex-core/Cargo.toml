@@ -11,10 +11,17 @@ description = "Rustex 核心库"
 # jsonschema 关闭默认特性以移除 HTTP/文件引用解析、TLS 与 reqwest 依赖，保证校验全程离线。
 jsonschema = { version = "0.65.0", default-features = false }
 schemars = "1.2.3"
+# serde / serde_json：配置值序列化与反序列化的标准实现，避免自研 JSON 编解码。
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# thiserror：库侧结构化错误派生，保持与 anyhow 的分层边界。
 thiserror = "2.0"
+# toml：TOML 1.0 解析；解析结果统一转换为 serde_json::Value。
 toml = "1.2"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# proptest：基于属性的测试，覆盖随机层序列合并与整数环境变量往返；仅测试依赖。
+proptest = "1.12.0"

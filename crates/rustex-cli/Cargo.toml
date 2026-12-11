@@ -11,6 +11,8 @@ name = "rustex"
 path = "src/main.rs"
 
 [dependencies]
+# anyhow：应用层错误上下文，便于后续命令扩展时保留根因。
+anyhow = "1.0"
 rustex-core.workspace = true
 
 [lints]

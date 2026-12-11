@@ -1,66 +1,23 @@
-//! 环境变量值转换的端到端测试：类型、边界、联合类型与无 type 推断。
+//! 环境变量标量、联合类型与 `null` 转换的端到端测试。
 
+// 测试代码允许 unwrap/expect/panic：失败时应直接暴露断言位置与上下文。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod support;
 
 use rustex_core::config::{ConfigError, ConfigLoader, ConfigSchema};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use support::assert_env_mapping_error;
+use serde_json::json;
 
-fn properties_schema(properties: Value) -> ConfigSchema {
-    ConfigSchema::from_json_schema(json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "properties": properties
-    }))
-    .unwrap()
-}
+use crate::support::{assert_env_mapping_code, properties_schema};
+
+/// 长字符串边界测试使用的字符数量。
+const LONG_STRING_LEN: usize = 100_000;
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
 struct Bounds {
     min: i64,
     max: i64,
     umax: u64,
-}
-
-#[test]
-fn integer_boolean_number_array_and_object_are_coerced() {
-    let schema = properties_schema(json!({
-        "port": { "type": "integer" },
-        "enabled": { "type": "boolean" },
-        "ratio": { "type": "number" },
-        "tags": { "type": "array", "items": { "type": "string" } },
-        "meta": { "type": "object" }
-    }));
-
-    let value = ConfigLoader::new(schema)
-        .env(
-            "APP_",
-            [
-                ("APP_PORT", "8080"),
-                ("APP_ENABLED", "TRUE"),
-                ("APP_RATIO", "0.5"),
-                ("APP_TAGS", r#"["a","b"]"#),
-                ("APP_META", r#"{"retries":3}"#),
-            ],
-        )
-        .load_value()
-        .unwrap();
-
-    assert_eq!(
-        value,
-        json!({
-            "port": 8080,
-            "enabled": true,
-            "ratio": 0.5,
-            "tags": ["a", "b"],
-            "meta": { "retries": 3 }
-        })
-    );
 }
 
 #[test]
@@ -100,7 +57,7 @@ fn integer_boundaries_and_overflow() {
         .env("APP_", [("APP_UMAX", "18446744073709551616")])
         .load_value()
         .unwrap_err();
-    assert_env_mapping_error(error, "APP_UMAX", "integer");
+    assert_env_mapping_code(error, "APP_UMAX", "CONFIG_ENV_INVALID_INTEGER");
 }
 
 #[test]
@@ -129,7 +86,7 @@ fn number_accepts_exponent_and_rejects_overflow() {
         .env("APP_", [("APP_RATIO", "1e309")])
         .load_value()
         .unwrap_err();
-    assert_env_mapping_error(error, "APP_RATIO", "number");
+    assert_env_mapping_code(error, "APP_RATIO", "CONFIG_ENV_INVALID_NUMBER");
 }
 
 #[test]
@@ -166,24 +123,6 @@ fn string_preserves_raw_whitespace_and_numeric_looking_text() {
 
     assert_eq!(value["message"], "  原样 🚀  ");
     assert_eq!(value["code"], "007");
-}
-
-#[test]
-fn array_and_object_trim_surrounding_whitespace() {
-    let schema = properties_schema(json!({
-        "tags": { "type": "array", "items": { "type": "integer" } },
-        "meta": { "type": "object" }
-    }));
-
-    let value = ConfigLoader::new(schema)
-        .env(
-            "APP_",
-            [("APP_TAGS", "  [1, 2]  "), ("APP_META", "  {\"a\":1}  ")],
-        )
-        .load_value()
-        .unwrap();
-
-    assert_eq!(value, json!({ "tags": [1, 2], "meta": { "a": 1 } }));
 }
 
 #[test]
@@ -226,7 +165,7 @@ fn union_without_string_rejects_unparseable_text() {
         .env("APP_", [("APP_VALUE", "abc")])
         .load_value()
         .unwrap_err();
-    assert_env_mapping_error(error, "APP_VALUE", "任一类型");
+    assert_env_mapping_code(error, "APP_VALUE", "CONFIG_ENV_UNION_MISMATCH");
 }
 
 #[test]
@@ -281,7 +220,7 @@ fn only_null_type_accepts_literal_null_and_rejects_other() {
         .env("APP_", [("APP_VALUE", "nil")])
         .load_value()
         .unwrap_err();
-    assert_env_mapping_error(error, "APP_VALUE", "null");
+    assert_env_mapping_code(error, "APP_VALUE", "CONFIG_ENV_EXPECTED_NULL");
 }
 
 #[test]
@@ -352,40 +291,37 @@ fn no_type_parses_json_then_keeps_string() {
 }
 
 #[test]
-fn invalid_container_types_are_rejected() {
+fn nullable_union_and_any_of_accept_padded_null() {
     let schema = properties_schema(json!({
-        "tags": { "type": "array" },
-        "meta": { "type": "object" }
+        "timeout": { "type": ["integer", "null"] },
+        "label": { "anyOf": [ { "type": "string" }, { "type": "null" } ] }
     }));
 
-    let array_error = ConfigLoader::new(schema.clone())
-        .env("APP_", [("APP_TAGS", r#"{"a":1}"#)])
+    let value = ConfigLoader::new(schema)
+        .env(
+            "APP_",
+            [("APP_TIMEOUT", " null "), ("APP_LABEL", "\tnull\n")],
+        )
         .load_value()
-        .unwrap_err();
-    assert_env_mapping_error(array_error, "APP_TAGS", "array");
+        .unwrap();
 
-    let object_error = ConfigLoader::new(schema)
-        .env("APP_", [("APP_META", "[1,2]")])
-        .load_value()
-        .unwrap_err();
-    assert_env_mapping_error(object_error, "APP_META", "object");
+    assert_eq!(value, json!({ "timeout": null, "label": null }));
 }
 
 #[test]
-fn container_contents_are_validated_after_coercion() {
-    let schema = properties_schema(json!({
-        "tags": { "type": "array", "items": { "type": "integer" } }
-    }));
-
-    let error = ConfigLoader::new(schema)
-        .env("APP_", [("APP_TAGS", r#"["1","2"]"#)])
+fn special_characters_and_long_strings_are_preserved() {
+    let schema = properties_schema(json!({ "value": { "type": "string" } }));
+    let payload = "../\0<script>alert('x')</script>'; DROP TABLE users; -- 🚀";
+    let loaded = ConfigLoader::new(schema.clone())
+        .env("APP_", [("APP_VALUE", payload)])
         .load_value()
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(loaded["value"], payload);
 
-    let violations = error.violations().expect("应为校验错误");
-    assert!(
-        violations
-            .iter()
-            .any(|item| item.instance_path().starts_with("/tags/"))
-    );
+    let long_value = "x".repeat(LONG_STRING_LEN);
+    let loaded = ConfigLoader::new(schema)
+        .env("APP_", [("APP_VALUE", long_value.as_str())])
+        .load_value()
+        .unwrap();
+    assert_eq!(loaded["value"], long_value);
 }

@@ -26,3 +26,8 @@ panic = "warn"
 todo = "warn"
 unimplemented = "warn"
 dbg_macro = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# 依据：发布构建以跨 crate 内联与体积为目标；如更看重编译速度可放宽 codegen-units。

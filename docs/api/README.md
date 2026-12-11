@@ -5,3 +5,4 @@
 | 模块 | 文档 |
 | :--- | :--- |
 | `rustex-core::config` | [`rustex-core/config.md`](rustex-core/config.md) |
+| `rustex-core::error` | [`rustex-core/error.md`](rustex-core/error.md) |
